@@ -26,14 +26,14 @@ final class TouchBarChipButton: NSView {
         allowedTouchTypes = [.direct]
         wantsLayer = true
         layer?.cornerRadius = 6
-        layer?.backgroundColor = NSColor.darkGray.withAlphaComponent(0.85).cgColor
+        layer?.backgroundColor = NSColor.systemBlue.cgColor
 
         label.isBezeled = false
         label.isEditable = false
         label.isSelectable = false
         label.drawsBackground = false
         label.textColor = .white
-        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)
@@ -68,11 +68,12 @@ final class TouchBarChipButton: NSView {
 
     override func touchesBegan(with event: NSEvent) {
         touchActive = true
-        layer?.backgroundColor = NSColor.gray.cgColor
+        layer?.backgroundColor = NSColor.systemBlue.blended(withFraction: 0.25, of: .white)?.cgColor
+            ?? NSColor.systemBlue.cgColor
     }
 
     override func touchesEnded(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.darkGray.withAlphaComponent(0.85).cgColor
+        layer?.backgroundColor = NSColor.systemBlue.cgColor
         defer { touchActive = false }
         guard touchActive else { return }
         onTap?()
@@ -80,16 +81,17 @@ final class TouchBarChipButton: NSView {
 
     override func touchesCancelled(with event: NSEvent) {
         touchActive = false
-        layer?.backgroundColor = NSColor.darkGray.withAlphaComponent(0.85).cgColor
+        layer?.backgroundColor = NSColor.systemBlue.cgColor
     }
 
     override func mouseDown(with event: NSEvent) {
         touchActive = true
-        layer?.backgroundColor = NSColor.gray.cgColor
+        layer?.backgroundColor = NSColor.systemBlue.blended(withFraction: 0.25, of: .white)?.cgColor
+            ?? NSColor.systemBlue.cgColor
     }
 
     override func mouseUp(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.darkGray.withAlphaComponent(0.85).cgColor
+        layer?.backgroundColor = NSColor.systemBlue.cgColor
         defer { touchActive = false }
         guard touchActive, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onTap?()

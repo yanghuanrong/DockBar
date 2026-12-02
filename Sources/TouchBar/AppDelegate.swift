@@ -161,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkPermissions() {
-        AppSwitcher.ensurePermissions()
+        AppSwitcher.promptAccessibilityIfNeeded()
         let status = AppSwitcher.permissionStatus()
         DebugLog.write("permissions ax=\(status.ax) automation=\(status.automation) detail=\(status.detail)")
 
@@ -189,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 1. 自动化：勾选 TouchBar →「系统事件」
                 2. 辅助功能：勾选 /Applications/TouchBar.app
 
-                重装或重新签名后若列表有多个 TouchBar，删掉旧项再勾选一次。
+                注意：开发期每次重新 codesign 后，辅助功能可能要重新勾选一次。
                 """
             )
             openPrivacySettings()

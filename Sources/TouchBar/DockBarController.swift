@@ -157,25 +157,30 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         mode = .dock
         actionTile = nil
         actionWindows = []
+        // 切换 defaultItemIdentifiers 前必须先 dismiss，否则系统 modal 会黑屏
+        dismiss()
         touchBar.defaultItemIdentifiers = [dockID]
         presentCurrent()
     }
 
     private func presentActions(for tile: DockTile) {
+        DebugLog.write("presentActions begin app=\(tile.displayName)")
         mode = .actions
         actionTile = tile
         actionWindows = tile.kind == .app ? DockAppMenu.windows(for: tile) : []
         rebuildActionsBar()
+        dismiss()
         touchBar.defaultItemIdentifiers = [actionsID]
         presentCurrent()
-        DebugLog.write("presentActions app=\(tile.displayName) windows=\(actionWindows.count)")
+        DebugLog.write("presentActions ready windows=\(actionWindows.count)")
     }
 
     private func presentCurrent() {
         guard TouchBarBridge.isAvailable, Settings.enabled else { return }
         let placement: Int64 = Settings.showControlStrip ? 0 : 1
         TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
-        TouchBarBridge.hideLingeringCloseControls()
+        // 只藏系统关闭钮，不做激进的 Function Row 遍历（会误伤内容导致黑屏）
+        TouchBarBridge.hideCloseBox()
     }
 
     func reloadLayout() {
@@ -247,17 +252,20 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard let tile = actionTile else { return }
 
-        let back = TouchBarChipButton(title: "返回", systemImage: "chevron.backward")
+        let back = TouchBarChipButton(title: "返回")
         back.onTap = { [weak self] in
             self?.lastInteractionAt = Date()
             self?.presentDock()
         }
         actionsStackView.addArrangedSubview(back)
 
-        let title = TouchBarChipButton(title: tile.displayName.truncated(to: 10))
-        title.layer?.backgroundColor = NSColor.clear.cgColor
-        title.onTap = nil
-        actionsStackView.addArrangedSubview(title)
+        let titleLabel = NSTextField(labelWithString: tile.displayName.truncated(to: 10))
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.isBezeled = false
+        titleLabel.drawsBackground = false
+        titleLabel.allowedTouchTypes = []
+        actionsStackView.addArrangedSubview(titleLabel)
 
         switch tile.kind {
         case .app:

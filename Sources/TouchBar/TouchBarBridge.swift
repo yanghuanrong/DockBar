@@ -72,14 +72,13 @@ enum TouchBarBridge {
             let title = button.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let imageName = button.image?.name()?.lowercased() ?? ""
             let actionName = button.action.map { NSStringFromSelector($0).lowercased() } ?? ""
+            // 只匹配系统关闭钮本身，避免误伤 Dock / 操作条按钮导致黑屏
             let looksLikeClose =
                 title == "x"
                 || title == "✕"
                 || title == "×"
-                || imageName.contains("close")
-                || imageName.contains("dismiss")
-                || actionName.contains("dismiss")
-                || actionName.contains("close")
+                || imageName == "nstouchbarclosebutton"
+                || (imageName.contains("close") && actionName.contains("dismiss"))
             if looksLikeClose {
                 button.isHidden = true
                 button.alphaValue = 0
