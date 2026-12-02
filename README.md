@@ -7,7 +7,7 @@
 > 在 Touch Bar 上放一套 Dock，并保留右侧系统控制条
 
 [![Version](https://img.shields.io/github/v/tag/yanghuanrong/DockBar?label=version)](https://github.com/yanghuanrong/DockBar/releases)
-[![DMG 体积](https://img.shields.io/badge/DMG%E4%BD%93%E7%A7%AF-582KB-blue)](https://github.com/yanghuanrong/DockBar/releases/latest)
+[![DMG 体积](https://img.shields.io/badge/DMG%E4%BD%93%E7%A7%AF-571KB-blue)](https://github.com/yanghuanrong/DockBar/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%2013%2B-lightgrey)](https://github.com/yanghuanrong/DockBar)
 [![Downloads](https://img.shields.io/github/downloads/yanghuanrong/DockBar/total?label=downloads)](https://github.com/yanghuanrong/DockBar/releases)
 
