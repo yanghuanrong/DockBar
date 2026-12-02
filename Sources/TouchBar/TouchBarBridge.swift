@@ -45,6 +45,58 @@ enum TouchBarBridge {
         closeBoxFn?(false)
     }
 
+    /// DFR 开关不够时，直接藏掉 Function Row 上残留的 x / close 占位（展开 Control Strip 后再关掉常见）。
+    static func hideLingeringCloseControls() {
+        hideCloseBox()
+        guard let rowClass = NSClassFromString("NSFunctionRow") as? NSObject.Type else { return }
+
+        let selectors = ["_topLevelFunctionRowViews", "_topLevelViews"]
+        var views: [NSView] = []
+        for name in selectors {
+            let sel = NSSelectorFromString(name)
+            guard rowClass.responds(to: sel),
+                  let unmanaged = rowClass.perform(sel),
+                  let array = unmanaged.takeUnretainedValue() as? [NSView]
+            else { continue }
+            views = array
+            break
+        }
+
+        for root in views {
+            hideCloseControls(in: root)
+        }
+    }
+
+    private static func hideCloseControls(in view: NSView) {
+        if let button = view as? NSButton {
+            let title = button.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let imageName = button.image?.name()?.lowercased() ?? ""
+            let actionName = button.action.map { NSStringFromSelector($0).lowercased() } ?? ""
+            let looksLikeClose =
+                title == "x"
+                || title == "✕"
+                || title == "×"
+                || imageName.contains("close")
+                || imageName.contains("dismiss")
+                || actionName.contains("dismiss")
+                || actionName.contains("close")
+            if looksLikeClose {
+                button.isHidden = true
+                button.alphaValue = 0
+                button.setFrameSize(.zero)
+            }
+        }
+
+        if let stack = view as? NSStackView {
+            for arranged in stack.arrangedSubviews {
+                hideCloseControls(in: arranged)
+            }
+        }
+        for subview in view.subviews {
+            hideCloseControls(in: subview)
+        }
+    }
+
     static func addTrayItem(_ item: NSTouchBarItem) {
         guard isAvailable else { return }
         NSTouchBarItem.perform(addTraySel, with: item)
@@ -58,19 +110,29 @@ enum TouchBarBridge {
     }
 
     /// placement：0 = 保留右侧 Control Strip（音量等）；1 = 占满整条。
+    /// 与 Pock 一致：present 时 trayIdentifier 传 nil，避免系统 modal 左侧留下 x 占位。
     static func present(
         _ bar: NSTouchBar,
         trayIdentifier: NSTouchBarItem.Identifier?,
         placement: Int64 = 0
     ) {
         guard isAvailable else { return }
+        hideCloseBox()
+        // Control Strip 模式不传 tray id；占满模式仍可传，便于从托盘按钮恢复。
+        let tray: NSString? = (placement == 0) ? nil : trayIdentifier.map { $0.rawValue as NSString }
         presentFn?(
             NSTouchBar.self,
             presentSel,
             bar,
             placement,
-            trayIdentifier.map { $0.rawValue as NSString }
+            tray
         )
+        DispatchQueue.main.async {
+            hideLingeringCloseControls()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            hideLingeringCloseControls()
+        }
     }
 
     static func dismiss(_ bar: NSTouchBar) {

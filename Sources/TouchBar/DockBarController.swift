@@ -32,8 +32,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let bar = NSTouchBar()
         bar.delegate = self
         bar.defaultItemIdentifiers = [dockID]
+        // 占住 Escape 槽但不画按钮，避免系统 modal 在左侧塞 x / esc 占位
+        bar.escapeKeyReplacementItemIdentifier = .init("com.yanghuanrong.touchbar.esc.spacer")
         return bar
     }()
+
+    private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.esc.spacer")
 
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
@@ -97,6 +101,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        if identifier == escSpacerID {
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            let spacer = NSView(frame: .zero)
+            spacer.setFrameSize(.zero)
+            item.view = spacer
+            return item
+        }
         guard identifier == dockID else { return nil }
         let item = NSCustomTouchBarItem(identifier: identifier)
         item.view = scrollView
@@ -107,6 +118,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         guard TouchBarBridge.isAvailable, Settings.enabled else { return }
         let placement: Int64 = Settings.showControlStrip ? 0 : 1
         TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
+        TouchBarBridge.hideLingeringCloseControls()
     }
 
     func reloadLayout() {
