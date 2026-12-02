@@ -14,8 +14,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         static let badgeTag = 91001
     }
 
+    private enum Mode {
+        case dock
+        case actions
+    }
+
     private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.tray")
     private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.dock")
+    private let actionsID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.actions")
+    private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.esc.spacer")
 
     private lazy var trayItem: NSCustomTouchBarItem = {
         let item = NSCustomTouchBarItem(identifier: trayID)
@@ -35,14 +42,14 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         bar.delegate = self
         bar.defaultItemIdentifiers = [dockID]
         // 占住 Escape 槽但不画按钮，避免系统 modal 在左侧塞 x / esc 占位
-        bar.escapeKeyReplacementItemIdentifier = .init("com.yanghuanrong.touchbar.esc.spacer")
+        bar.escapeKeyReplacementItemIdentifier = escSpacerID
         return bar
     }()
 
-    private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.esc.spacer")
-
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
+    private let actionsScrollView = NSScrollView()
+    private let actionsStackView = NSStackView()
     private var tiles: [DockTile] = []
     private var buttons: [DockTileButton] = []
     private var observers: [NSObjectProtocol] = []
@@ -56,7 +63,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private var launchingKeys = Set<String>()
     private var bounceTimer: Timer?
     private var bouncePhase = 0
-    private weak var activeMenuButton: DockTileButton?
+    private var mode: Mode = .dock
+    private var actionTile: DockTile?
+    private var actionWindows: [DockAppMenu.WindowItem] = []
 
     func start() {
         guard !isStarted else { return }
@@ -65,13 +74,14 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
         TouchBarBridge.hideCloseBox()
         configureScrollView()
+        configureActionsScrollView()
         startObserving()
         refresh(forceRebuild: true)
         TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
         syncTrayItem()
 
         if Settings.enabled {
-            present()
+            presentDock()
             DebugLog.write(
                 "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) controlStrip=\(Settings.showControlStrip)"
             )
@@ -111,12 +121,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     func setEnabled(_ enabled: Bool) {
-        if enabled { present() } else { dismiss() }
+        if enabled { presentDock() } else { dismiss() }
     }
 
     func reloadFromSettings() {
         refresh(forceRebuild: true)
-        if Settings.enabled { present() }
+        if Settings.enabled { presentDock() }
     }
 
     func debugSwitchToFinder() {
@@ -132,13 +142,36 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             item.view = spacer
             return item
         }
+        if identifier == actionsID {
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            item.view = actionsScrollView
+            return item
+        }
         guard identifier == dockID else { return nil }
         let item = NSCustomTouchBarItem(identifier: identifier)
         item.view = scrollView
         return item
     }
 
-    private func present() {
+    private func presentDock() {
+        mode = .dock
+        actionTile = nil
+        actionWindows = []
+        touchBar.defaultItemIdentifiers = [dockID]
+        presentCurrent()
+    }
+
+    private func presentActions(for tile: DockTile) {
+        mode = .actions
+        actionTile = tile
+        actionWindows = tile.kind == .app ? DockAppMenu.windows(for: tile) : []
+        rebuildActionsBar()
+        touchBar.defaultItemIdentifiers = [actionsID]
+        presentCurrent()
+        DebugLog.write("presentActions app=\(tile.displayName) windows=\(actionWindows.count)")
+    }
+
+    private func presentCurrent() {
         guard TouchBarBridge.isAvailable, Settings.enabled else { return }
         let placement: Int64 = Settings.showControlStrip ? 0 : 1
         TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
@@ -150,7 +183,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         syncTrayItem()
         dismiss()
         if Settings.enabled {
-            present()
+            presentDock()
         }
     }
 
@@ -160,13 +193,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     @objc private func trayPressed() {
         DebugLog.write("trayPressed")
-        present()
+        presentDock()
     }
 
     private func keepAlive() {
         guard Settings.enabled, TouchBarBridge.isAvailable else { return }
         if Date().timeIntervalSince(lastInteractionAt) < 1.5 { return }
-        present()
+        presentCurrent()
     }
 
     private func configureScrollView() {
@@ -188,6 +221,127 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         // 让子视图能收到 Touch Bar 的 direct 触摸
         scrollView.allowedTouchTypes = [.direct]
         stackView.allowedTouchTypes = [.direct]
+    }
+
+    private func configureActionsScrollView() {
+        actionsStackView.orientation = .horizontal
+        actionsStackView.alignment = .centerY
+        actionsStackView.spacing = 6
+        actionsStackView.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 8)
+
+        actionsScrollView.documentView = actionsStackView
+        actionsScrollView.hasHorizontalScroller = false
+        actionsScrollView.hasVerticalScroller = false
+        actionsScrollView.horizontalScrollElasticity = .allowed
+        actionsScrollView.verticalScrollElasticity = .none
+        actionsScrollView.borderType = .noBorder
+        actionsScrollView.drawsBackground = false
+        actionsScrollView.scrollerStyle = .overlay
+        actionsScrollView.autohidesScrollers = true
+        actionsScrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
+        actionsScrollView.allowedTouchTypes = [.direct]
+        actionsStackView.allowedTouchTypes = [.direct]
+    }
+
+    private func rebuildActionsBar() {
+        actionsStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let tile = actionTile else { return }
+
+        let back = TouchBarChipButton(title: "返回", systemImage: "chevron.backward")
+        back.onTap = { [weak self] in
+            self?.lastInteractionAt = Date()
+            self?.presentDock()
+        }
+        actionsStackView.addArrangedSubview(back)
+
+        let title = TouchBarChipButton(title: tile.displayName.truncated(to: 10))
+        title.layer?.backgroundColor = NSColor.clear.cgColor
+        title.onTap = nil
+        actionsStackView.addArrangedSubview(title)
+
+        switch tile.kind {
+        case .app:
+            let openTitle = tile.isRunning ? "显示" : "打开"
+            actionsStackView.addArrangedSubview(chip(openTitle) { [weak self] in
+                self?.runActionOpen(tile)
+            })
+            if tile.isRunning {
+                actionsStackView.addArrangedSubview(chip("隐藏") { [weak self] in
+                    self?.runActionHide(tile)
+                })
+                actionsStackView.addArrangedSubview(chip("退出") { [weak self] in
+                    self?.runActionQuit(tile)
+                })
+            }
+            if !tile.isTemporary, tile.url != nil {
+                actionsStackView.addArrangedSubview(chip("前移") { [weak self] in
+                    self?.movePinned(tile, direction: -1)
+                    self?.presentDock()
+                })
+                actionsStackView.addArrangedSubview(chip("后移") { [weak self] in
+                    self?.movePinned(tile, direction: 1)
+                    self?.presentDock()
+                })
+            }
+            for window in actionWindows.prefix(10) {
+                let name = window.isMinimized ? "\(window.title.truncated(to: 12))↓" : window.title.truncated(to: 14)
+                let wid = window.windowID
+                actionsStackView.addArrangedSubview(chip(name) { [weak self] in
+                    self?.lastInteractionAt = Date()
+                    _ = DockAppMenu.showWindow(tile: tile, windowID: wid)
+                    self?.presentDock()
+                    self?.scheduleRefresh(forceRebuild: false, debounce: 0.2)
+                })
+            }
+        case .folder, .trash:
+            actionsStackView.addArrangedSubview(chip("打开") { [weak self] in
+                self?.runActionOpen(tile)
+            })
+            if tile.kind == .folder, let url = tile.url {
+                actionsStackView.addArrangedSubview(chip("Finder") { [weak self] in
+                    self?.lastInteractionAt = Date()
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    self?.presentDock()
+                })
+            }
+        case .divider:
+            break
+        }
+
+        actionsStackView.layoutSubtreeIfNeeded()
+        let width = max(actionsStackView.fittingSize.width, 200)
+        actionsStackView.setFrameSize(NSSize(width: width, height: Metrics.barHeight))
+    }
+
+    private func chip(_ title: String, action: @escaping () -> Void) -> TouchBarChipButton {
+        let button = TouchBarChipButton(title: title)
+        button.onTap = { [weak self] in
+            self?.lastInteractionAt = Date()
+            action()
+        }
+        return button
+    }
+
+    private func runActionOpen(_ tile: DockTile) {
+        if tile.kind == .app, !tile.isRunning, let key = launchingKey(for: tile) {
+            launchingKeys.insert(key)
+            startBounce()
+        }
+        AppSwitcher.open(tile)
+        presentDock()
+        scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    private func runActionHide(_ tile: DockTile) {
+        _ = DockAppMenu.hide(tile: tile)
+        presentDock()
+        scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    private func runActionQuit(_ tile: DockTile) {
+        _ = DockAppMenu.quit(tile: tile)
+        presentDock()
+        scheduleRefresh(forceRebuild: false, debounce: 0.3)
     }
 
     private func scheduleRefresh(forceRebuild: Bool, debounce: TimeInterval = 0.15) {
@@ -439,145 +593,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let tile = tiles[index]
         guard tile.kind == .app || tile.kind == .folder || tile.kind == .trash else { return }
         DebugLog.write("tileLongPressed index=\(index) bundle=\(tile.bundleID ?? tile.url?.lastPathComponent ?? "?")")
-        showContextMenu(for: tile, relativeTo: button)
-    }
-
-    private func showContextMenu(for tile: DockTile, relativeTo button: DockTileButton) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        switch tile.kind {
-        case .app:
-            let windows = DockAppMenu.windows(for: tile)
-            if windows.isEmpty {
-                let openItem = menu.addItem(withTitle: tile.isRunning ? "显示" : "打开", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
-                openItem.representedObject = tile
-                openItem.target = self
-            } else {
-                let showAll = menu.addItem(withTitle: "显示全部窗口", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
-                showAll.representedObject = tile
-                showAll.target = self
-                menu.addItem(.separator())
-                for window in windows.prefix(12) {
-                    let title = window.isMinimized ? "\(window.title)（最小化）" : window.title
-                    let item = menu.addItem(withTitle: title, action: #selector(menuShowWindow(_:)), keyEquivalent: "")
-                    item.representedObject = WindowMenuPayload(tile: tile, windowID: window.windowID)
-                    item.target = self
-                }
-            }
-            menu.addItem(.separator())
-            if tile.isRunning {
-                let hide = menu.addItem(withTitle: "隐藏", action: #selector(menuHideApp(_:)), keyEquivalent: "")
-                hide.representedObject = tile
-                hide.target = self
-                let quit = menu.addItem(withTitle: "退出", action: #selector(menuQuitApp(_:)), keyEquivalent: "")
-                quit.representedObject = tile
-                quit.target = self
-            }
-            if !tile.isTemporary, tile.url != nil {
-                menu.addItem(.separator())
-                let left = menu.addItem(withTitle: "在 Dock 中前移", action: #selector(menuMoveLeft(_:)), keyEquivalent: "")
-                left.representedObject = tile
-                left.target = self
-                let right = menu.addItem(withTitle: "在 Dock 中后移", action: #selector(menuMoveRight(_:)), keyEquivalent: "")
-                right.representedObject = tile
-                right.target = self
-            }
-        case .folder, .trash:
-            let open = menu.addItem(withTitle: "打开", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
-            open.representedObject = tile
-            open.target = self
-            if tile.kind == .folder, let url = tile.url {
-                let finder = menu.addItem(withTitle: "在 Finder 中显示", action: #selector(menuRevealInFinder(_:)), keyEquivalent: "")
-                finder.representedObject = url
-                finder.target = self
-            }
-        case .divider:
-            break
-        }
-
-        activeMenuButton = button
-        // Touch Bar view 不能作为菜单锚点；在主屏底部弹出
-        DispatchQueue.main.async {
-            self.popUpMenuOnScreen(menu)
-        }
-    }
-
-    private func popUpMenuOnScreen(_ menu: NSMenu) {
-        let screen = NSScreen.main?.visibleFrame
-            ?? NSScreen.screens.first?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-        let location = NSPoint(x: screen.midX, y: screen.minY + 36)
-
-        // 用透明窗口做锚点，保证菜单一定出现在主屏上
-        let anchor = NSWindow(
-            contentRect: NSRect(x: location.x, y: location.y, width: 1, height: 1),
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false
-        )
-        anchor.isOpaque = false
-        anchor.backgroundColor = .clear
-        anchor.level = .floating
-        anchor.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        anchor.orderFrontRegardless()
-
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
-        anchor.contentView = view
-        menu.popUp(positioning: nil, at: .zero, in: view)
-        anchor.orderOut(nil)
-    }
-
-    private final class WindowMenuPayload: NSObject {
-        let tile: DockTile
-        let windowID: CGWindowID
-        init(tile: DockTile, windowID: CGWindowID) {
-            self.tile = tile
-            self.windowID = windowID
-        }
-    }
-
-    @objc private func menuOpenApp(_ sender: NSMenuItem) {
-        guard let tile = sender.representedObject as? DockTile else { return }
-        if tile.kind == .app, !tile.isRunning, let key = launchingKey(for: tile) {
-            launchingKeys.insert(key)
-            startBounce()
-        }
-        AppSwitcher.open(tile)
-        scheduleRefresh(forceRebuild: false, debounce: 0.2)
-    }
-
-    @objc private func menuShowWindow(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? WindowMenuPayload else { return }
-        _ = DockAppMenu.showWindow(tile: payload.tile, windowID: payload.windowID)
-        scheduleRefresh(forceRebuild: false, debounce: 0.2)
-    }
-
-    @objc private func menuHideApp(_ sender: NSMenuItem) {
-        guard let tile = sender.representedObject as? DockTile else { return }
-        _ = DockAppMenu.hide(tile: tile)
-        scheduleRefresh(forceRebuild: false, debounce: 0.2)
-    }
-
-    @objc private func menuQuitApp(_ sender: NSMenuItem) {
-        guard let tile = sender.representedObject as? DockTile else { return }
-        _ = DockAppMenu.quit(tile: tile)
-        scheduleRefresh(forceRebuild: false, debounce: 0.3)
-    }
-
-    @objc private func menuRevealInFinder(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
-    }
-
-    @objc private func menuMoveLeft(_ sender: NSMenuItem) {
-        guard let tile = sender.representedObject as? DockTile else { return }
-        movePinned(tile, direction: -1)
-    }
-
-    @objc private func menuMoveRight(_ sender: NSMenuItem) {
-        guard let tile = sender.representedObject as? DockTile else { return }
-        movePinned(tile, direction: 1)
+        presentActions(for: tile)
     }
 
     private func movePinned(_ tile: DockTile, direction: Int) {
@@ -679,8 +695,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             guard let self else { return }
             self.syncTrayItem()
             self.refresh(forceRebuild: true)
-            self.present()
+            self.presentDock()
             DebugLog.write("recover visible=\(self.touchBar.isVisible)")
         }
+    }
+}
+
+private extension String {
+    func truncated(to max: Int) -> String {
+        guard count > max else { return self }
+        return String(prefix(max - 1)) + "…"
     }
 }
