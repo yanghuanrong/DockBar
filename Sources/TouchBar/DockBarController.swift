@@ -22,6 +22,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.tray")
     private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.dock")
     private let actionsID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.actions")
+    /// 占住 Escape 槽，避免系统 modal 画默认关闭钮 x（零尺寸，不占视觉空间）。
     private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.esc.spacer")
 
     private lazy var trayItem: NSCustomTouchBarItem = {
@@ -41,15 +42,17 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let bar = NSTouchBar()
         bar.delegate = self
         bar.defaultItemIdentifiers = [dockID]
-        // 占住 Escape 槽但不画按钮，避免系统 modal 在左侧塞 x / esc 占位
         bar.escapeKeyReplacementItemIdentifier = escSpacerID
         return bar
     }()
 
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
+    /// 固定视口宽度，防止系统把 Dock item 拉满整条导致无法滚动。
+    private let dockViewport = FixedWidthTouchBarView()
     private let actionsScrollView = NSScrollView()
     private let actionsStackView = NSStackView()
+    private let actionsViewport = FixedWidthTouchBarView()
     private var tiles: [DockTile] = []
     private var buttons: [DockTileButton] = []
     private var observers: [NSObjectProtocol] = []
@@ -75,15 +78,14 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         TouchBarBridge.hideCloseBox()
         configureScrollView()
         configureActionsScrollView()
+        syncTrayItem()
         startObserving()
         refresh(forceRebuild: true)
-        TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
-        syncTrayItem()
 
         if Settings.enabled {
-            presentDock()
+            presentDock(forceDismiss: false)
             DebugLog.write(
-                "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) controlStrip=\(Settings.showControlStrip)"
+                "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) buttons=\(buttons.count) controlStrip=\(Settings.showControlStrip) frontFn=\(TouchBarSetup.frontmostForcesFunctionKeys)"
             )
         }
 
@@ -111,6 +113,120 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         DebugLog.write("DockBarController.stop")
     }
 
+    func setEnabled(_ enabled: Bool) {
+        if enabled { presentDock(forceDismiss: false) } else { dismiss() }
+    }
+
+    func reloadFromSettings() {
+        refresh(forceRebuild: true)
+        if Settings.enabled { presentDock(forceDismiss: false) }
+    }
+
+    func debugSwitchToFinder() {
+        DebugLog.write("debugSwitchToFinder")
+        _ = AppSwitcher.launch(bundleIdentifier: "com.apple.finder", fallbackURL: nil)
+    }
+
+    /// 自动测试：模拟「切到 F 键 App → 再切回」的 dismiss/present，并探测关闭钮。
+    func debugSimulateFnCycleAndProbe() {
+        let esc = touchBar.escapeKeyReplacementItemIdentifier?.rawValue ?? "nil"
+        DebugLog.write("debugSimulateFnCycle begin escId=\(esc)")
+        TouchBarBridge.logCloseControlProbe(tag: "before-dismiss")
+        TouchBarBridge.dismiss(touchBar)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self else { return }
+            // 切回后强制再挂一次 escape replacement，防止系统模态重建丢配置
+            self.touchBar.escapeKeyReplacementItemIdentifier = self.escSpacerID
+            self.presentNow(reason: "debug-fn-return")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                TouchBarBridge.hideLingeringCloseControls()
+                TouchBarBridge.logCloseControlProbe(tag: "after-scrub")
+                let escItem = self.touchBar.item(forIdentifier: self.escSpacerID)
+                let escNow = self.touchBar.escapeKeyReplacementItemIdentifier?.rawValue ?? "nil"
+                DebugLog.write(
+                    "debugSimulateFnCycle done visibleClose=\(TouchBarBridge.visibleCloseControlCount()) escId=\(escNow) escItem=\(escItem != nil) barVisible=\(self.touchBar.isVisible)"
+                )
+            }
+        }
+    }
+
+    func debugProbeCloseControls() {
+        TouchBarBridge.hideLingeringCloseControls()
+        TouchBarBridge.logCloseControlProbe(tag: "manual-probe")
+        let esc = touchBar.escapeKeyReplacementItemIdentifier?.rawValue ?? "nil"
+        let escItem = touchBar.item(forIdentifier: escSpacerID)
+        DebugLog.write(
+            "debugProbe visibleClose=\(TouchBarBridge.visibleCloseControlCount()) escId=\(esc) escItem=\(escItem != nil) visible=\(touchBar.isVisible)"
+        )
+    }
+
+    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        if identifier == escSpacerID {
+            // 不能用零尺寸：系统会忽略 replacement，仍画默认 x
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            let button = NSButton(frame: NSRect(x: 0, y: 0, width: 1, height: 30))
+            button.title = ""
+            button.image = nil
+            button.isBordered = false
+            button.isTransparent = true
+            button.alphaValue = 0
+            button.setButtonType(.momentaryLight)
+            item.view = button
+            return item
+        }
+        // 与已验证能显示的路径一致：每次新建 item，复用同一个 viewport
+        if identifier == actionsID {
+            let item = NSCustomTouchBarItem(identifier: identifier)
+            item.view = actionsViewport
+            return item
+        }
+        guard identifier == dockID else { return nil }
+        let item = NSCustomTouchBarItem(identifier: identifier)
+        item.view = dockViewport
+        return item
+    }
+
+    private func presentDock(forceDismiss: Bool) {
+        mode = .dock
+        actionTile = nil
+        actionWindows = []
+        touchBar.defaultItemIdentifiers = [dockID]
+        if forceDismiss {
+            TouchBarBridge.dismiss(touchBar)
+        }
+        presentNow(reason: "dock")
+    }
+
+    private func presentActions(for tile: DockTile) {
+        DebugLog.write("presentActions begin app=\(tile.displayName)")
+        mode = .actions
+        actionTile = tile
+        actionWindows = tile.kind == .app ? DockAppMenu.windows(for: tile) : []
+        rebuildActionsBar()
+        TouchBarBridge.dismiss(touchBar)
+        touchBar.defaultItemIdentifiers = [actionsID]
+        presentNow(reason: "actions")
+        DebugLog.write("presentActions ready windows=\(actionWindows.count)")
+    }
+
+    private func presentNow(reason: String) {
+        guard TouchBarBridge.isAvailable, Settings.enabled else { return }
+        // 尊重系统「按 App 显示 F1–F12」：前台是功能键模式就让出，不抢 Touch Bar
+        if TouchBarSetup.frontmostForcesFunctionKeys {
+            TouchBarBridge.dismiss(touchBar)
+            DebugLog.write("presentNow skip-fn-keys reason=\(reason) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
+            return
+        }
+        // 每次 present 前重新挂上，避免 dismiss/切 F 键后系统丢掉 Escape replacement
+        touchBar.escapeKeyReplacementItemIdentifier = escSpacerID
+        // 0 = 右侧保留系统 Control Strip（音量等）；1 = Dock 占满
+        let placement: Int64 = Settings.showControlStrip ? 0 : 1
+        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
+        DebugLog.write(
+            "presentNow reason=\(reason) placement=\(placement) esc=\(escSpacerID.rawValue) buttons=\(buttons.count) stackSubviews=\(stackView.arrangedSubviews.count) viewport=\(dockViewport.frame.size) scroll=\(scrollView.frame.size)"
+        )
+    }
+
     /// Control Strip 模式不注入托盘图标（会挤在音量旁）；占满模式才保留，方便关掉后点回 Dock。
     private func syncTrayItem() {
         if Settings.showControlStrip {
@@ -120,80 +236,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
     }
 
-    func setEnabled(_ enabled: Bool) {
-        if enabled { presentDock() } else { dismiss() }
-    }
-
-    func reloadFromSettings() {
-        refresh(forceRebuild: true)
-        if Settings.enabled { presentDock() }
-    }
-
-    func debugSwitchToFinder() {
-        DebugLog.write("debugSwitchToFinder")
-        _ = AppSwitcher.launch(bundleIdentifier: "com.apple.finder", fallbackURL: nil)
-    }
-
-    func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
-        if identifier == escSpacerID {
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            let spacer = NSView(frame: .zero)
-            spacer.setFrameSize(.zero)
-            item.view = spacer
-            return item
-        }
-        if identifier == actionsID {
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            item.view = actionsScrollView
-            return item
-        }
-        guard identifier == dockID else { return nil }
-        let item = NSCustomTouchBarItem(identifier: identifier)
-        item.view = scrollView
-        return item
-    }
-
-    private func presentDock() {
-        mode = .dock
-        actionTile = nil
-        actionWindows = []
-        switchPresentedIdentifiers([dockID], reason: "dock")
-    }
-
-    private func presentActions(for tile: DockTile) {
-        DebugLog.write("presentActions begin app=\(tile.displayName)")
-        mode = .actions
-        actionTile = tile
-        actionWindows = tile.kind == .app ? DockAppMenu.windows(for: tile) : []
-        rebuildActionsBar()
-        switchPresentedIdentifiers([actionsID], reason: "actions")
-        DebugLog.write("presentActions ready windows=\(actionWindows.count)")
-    }
-
-    private func switchPresentedIdentifiers(_ ids: [NSTouchBarItem.Identifier], reason: String) {
-        guard TouchBarBridge.isAvailable, Settings.enabled else { return }
-        let placement: Int64 = Settings.showControlStrip ? 0 : 1
-        // 先 dismiss 再改 identifiers，再 present，避免黑屏
-        TouchBarBridge.dismiss(touchBar)
-        touchBar.defaultItemIdentifiers = ids
-        TouchBarBridge.hideCloseBox()
-        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
-        DebugLog.write("switchPresented reason=\(reason) ids=\(ids.map(\.rawValue)) placement=\(placement)")
-    }
-
-    private func presentCurrent() {
-        guard TouchBarBridge.isAvailable, Settings.enabled else { return }
-        let placement: Int64 = Settings.showControlStrip ? 0 : 1
-        TouchBarBridge.hideCloseBox()
-        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
-    }
-
     func reloadLayout() {
-        TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
         syncTrayItem()
-        dismiss()
         if Settings.enabled {
-            presentDock()
+            presentDock(forceDismiss: true)
         }
     }
 
@@ -203,13 +249,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     @objc private func trayPressed() {
         DebugLog.write("trayPressed")
-        presentDock()
+        presentDock(forceDismiss: false)
     }
 
     private func keepAlive() {
         guard Settings.enabled, TouchBarBridge.isAvailable else { return }
         if Date().timeIntervalSince(lastInteractionAt) < 1.5 { return }
-        presentCurrent()
+        presentNow(reason: "keepalive")
     }
 
     private func configureScrollView() {
@@ -227,7 +273,48 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         scrollView.drawsBackground = false
         scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
-        scrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
+        scrollView.autoresizingMask = [.width, .height]
+
+        dockViewport.fixedWidth = visibleViewportWidth()
+        dockViewport.fixedHeight = Metrics.barHeight
+        dockViewport.frame = NSRect(x: 0, y: 0, width: dockViewport.fixedWidth, height: Metrics.barHeight)
+        scrollView.frame = dockViewport.bounds
+        if scrollView.superview !== dockViewport {
+            dockViewport.subviews.forEach { $0.removeFromSuperview() }
+            dockViewport.addSubview(scrollView)
+        }
+        applyDockViewport(contentWidth: visibleViewportWidth())
+    }
+
+    /// 可视宽度 ≈ N 个图标 + 间距 + 内边距（不截断列表，只限制视口）。
+    private func visibleViewportWidth() -> CGFloat {
+        let n = CGFloat(Settings.maxVisibleApps)
+        let spacing = stackView.spacing
+        let insets = stackView.edgeInsets.left + stackView.edgeInsets.right
+        return n * Metrics.tileWidth + max(0, n - 1) * spacing + insets
+    }
+
+    private func applyDockViewport(contentWidth: CGFloat) {
+        let viewport = min(max(visibleViewportWidth(), Metrics.tileWidth), Metrics.maxWidth)
+        let docWidth = max(contentWidth, viewport)
+
+        dockViewport.fixedWidth = viewport
+        dockViewport.fixedHeight = Metrics.barHeight
+        dockViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
+        dockViewport.invalidateIntrinsicContentSize()
+        scrollView.frame = dockViewport.bounds
+        stackView.setFrameSize(NSSize(width: docWidth, height: Metrics.barHeight))
+
+        let clip = scrollView.contentView
+        var origin = clip.bounds.origin
+        let maxX = max(0, docWidth - viewport)
+        origin.x = min(max(0, origin.x), maxX)
+        clip.scroll(to: origin)
+        scrollView.reflectScrolledClipView(clip)
+
+        DebugLog.write(
+            "viewport n=\(Settings.maxVisibleApps) view=\(Int(viewport)) content=\(Int(docWidth)) scrollable=\(docWidth > viewport + 0.5) items=\(tiles.count) intrinsic=\(Int(dockViewport.intrinsicContentSize.width))"
+        )
     }
 
     private func configureActionsScrollView() {
@@ -245,7 +332,17 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsScrollView.drawsBackground = false
         actionsScrollView.scrollerStyle = .overlay
         actionsScrollView.autohidesScrollers = true
-        actionsScrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
+        actionsScrollView.autoresizingMask = [.width, .height]
+
+        let width = visibleViewportWidth()
+        actionsViewport.fixedWidth = width
+        actionsViewport.fixedHeight = Metrics.barHeight
+        actionsViewport.frame = NSRect(x: 0, y: 0, width: width, height: Metrics.barHeight)
+        actionsScrollView.frame = actionsViewport.bounds
+        if actionsScrollView.superview !== actionsViewport {
+            actionsViewport.subviews.forEach { $0.removeFromSuperview() }
+            actionsViewport.addSubview(actionsScrollView)
+        }
     }
 
     private func rebuildActionsBar() {
@@ -255,7 +352,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let back = TouchBarChipButton(title: "返回")
         back.onTap = { [weak self] in
             self?.lastInteractionAt = Date()
-            self?.presentDock()
+            self?.presentDock(forceDismiss: false)
         }
         actionsStackView.addArrangedSubview(back)
 
@@ -264,7 +361,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         titleLabel.isBezeled = false
         titleLabel.drawsBackground = false
-        titleLabel.allowedTouchTypes = []
         actionsStackView.addArrangedSubview(titleLabel)
 
         switch tile.kind {
@@ -284,11 +380,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             if !tile.isTemporary, tile.url != nil {
                 actionsStackView.addArrangedSubview(chip("前移") { [weak self] in
                     self?.movePinned(tile, direction: -1)
-                    self?.presentDock()
+                    self?.presentDock(forceDismiss: false)
                 })
                 actionsStackView.addArrangedSubview(chip("后移") { [weak self] in
                     self?.movePinned(tile, direction: 1)
-                    self?.presentDock()
+                    self?.presentDock(forceDismiss: false)
                 })
             }
             for window in actionWindows.prefix(10) {
@@ -297,7 +393,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 actionsStackView.addArrangedSubview(chip(name) { [weak self] in
                     self?.lastInteractionAt = Date()
                     _ = DockAppMenu.showWindow(tile: tile, windowID: wid)
-                    self?.presentDock()
+                    self?.presentDock(forceDismiss: false)
                     self?.scheduleRefresh(forceRebuild: false, debounce: 0.2)
                 })
             }
@@ -309,7 +405,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 actionsStackView.addArrangedSubview(chip("Finder") { [weak self] in
                     self?.lastInteractionAt = Date()
                     NSWorkspace.shared.activateFileViewerSelecting([url])
-                    self?.presentDock()
+                    self?.presentDock(forceDismiss: false)
                 })
             }
         case .divider:
@@ -317,8 +413,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         actionsStackView.layoutSubtreeIfNeeded()
-        let width = max(actionsStackView.fittingSize.width, 200)
-        actionsStackView.setFrameSize(NSSize(width: width, height: Metrics.barHeight))
+        let contentWidth = max(actionsStackView.fittingSize.width, 200)
+        let viewport = visibleViewportWidth()
+        actionsViewport.fixedWidth = viewport
+        actionsViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
+        actionsViewport.invalidateIntrinsicContentSize()
+        actionsScrollView.frame = actionsViewport.bounds
+        actionsStackView.setFrameSize(NSSize(width: max(contentWidth, viewport), height: Metrics.barHeight))
     }
 
     private func chip(_ title: String, action: @escaping () -> Void) -> TouchBarChipButton {
@@ -336,19 +437,19 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             startBounce()
         }
         AppSwitcher.open(tile)
-        presentDock()
+        presentDock(forceDismiss: false)
         scheduleRefresh(forceRebuild: false, debounce: 0.2)
     }
 
     private func runActionHide(_ tile: DockTile) {
         _ = DockAppMenu.hide(tile: tile)
-        presentDock()
+        presentDock(forceDismiss: false)
         scheduleRefresh(forceRebuild: false, debounce: 0.2)
     }
 
     private func runActionQuit(_ tile: DockTile) {
         _ = DockAppMenu.quit(tile: tile)
-        presentDock()
+        presentDock(forceDismiss: false)
         scheduleRefresh(forceRebuild: false, debounce: 0.3)
     }
 
@@ -404,8 +505,8 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         stackView.layoutSubtreeIfNeeded()
-        let width = max(stackView.fittingSize.width, 200)
-        stackView.setFrameSize(NSSize(width: width, height: Metrics.barHeight))
+        let contentWidth = max(stackView.fittingSize.width, Metrics.tileWidth)
+        applyDockViewport(contentWidth: contentWidth)
     }
 
     private func makeDivider() -> NSView {
@@ -475,16 +576,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         let idleAlpha: CGFloat = (displayTile.isRunning || displayTile.kind == .trash || displayTile.kind == .folder) ? 1 : 0.42
-        button.wantsLayer = true
+        // Touch Bar 上少动 layer transform，避免整条黑屏；弹跳只用透明度
         if displayTile.isLaunching {
             let bounce = abs(sin(Double(bouncePhase) * .pi / 5))
             button.alphaValue = CGFloat(0.55 + 0.45 * bounce)
-            button.layer?.transform = CATransform3DMakeTranslation(0, CGFloat(bounce * 3 - 1.5), 0)
         } else {
             button.alphaValue = idleAlpha
-            button.layer?.transform = CATransform3DIdentity
         }
 
+        button.wantsLayer = true
         button.layer?.cornerRadius = 6
         button.layer?.backgroundColor = displayTile.isFrontmost
             ? NSColor.darkGray.cgColor
@@ -562,8 +662,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         field.layer?.cornerRadius = 6
         field.layer?.masksToBounds = true
         field.isHidden = true
-        // 角标不拦截触摸
-        field.allowedTouchTypes = []
         button.addSubview(field)
         return field
     }
@@ -653,6 +751,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             self?.scheduleRefresh(forceRebuild: false, debounce: 0.05)
+            // 切到 F1–F12 App → 让出；切回 Touch Bar App → 再 present
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                self?.presentNow(reason: "app-activate")
+            }
         })
         observers.append(workspace.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             self?.scheduleRefresh(forceRebuild: false, debounce: 0.05)
@@ -705,8 +807,8 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             guard let self else { return }
             self.syncTrayItem()
             self.refresh(forceRebuild: true)
-            self.presentDock()
-            DebugLog.write("recover visible=\(self.touchBar.isVisible)")
+            self.presentDock(forceDismiss: true)
+            DebugLog.write("recover visible=\(self.touchBar.isVisible) buttons=\(self.buttons.count)")
         }
     }
 }
@@ -715,5 +817,15 @@ private extension String {
     func truncated(to max: Int) -> String {
         guard count > max else { return self }
         return String(prefix(max - 1)) + "…"
+    }
+}
+
+/// 向 NSTouchBar 报告固定 intrinsic 宽度，避免 item 被拉满后无法横滑。
+private final class FixedWidthTouchBarView: NSView {
+    var fixedWidth: CGFloat = 200
+    var fixedHeight: CGFloat = 30
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: fixedWidth, height: fixedHeight)
     }
 }

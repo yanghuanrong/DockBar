@@ -6,6 +6,7 @@ import Darwin
 enum TouchBarBridge {
     private typealias SetPresenceFn = @convention(c) (CFString, Bool) -> Void
     private typealias CloseBoxFn = @convention(c) (Bool) -> Void
+    // tray 可为 nil：Control Strip 模式必须传 nil，否则左侧会残留 x
     private typealias PresentFn = @convention(c) (AnyClass, Selector, NSTouchBar, Int64, NSString?) -> Void
 
     private static let dfr = dlopen(
@@ -45,45 +46,100 @@ enum TouchBarBridge {
         closeBoxFn?(false)
     }
 
-    /// DFR 开关不够时，直接藏掉 Function Row 上残留的 x / close 占位（展开 Control Strip 后再关掉常见）。
+    struct CloseControlInfo {
+        let title: String
+        let imageName: String
+        let actionName: String
+        let hidden: Bool
+        let alpha: CGFloat
+        let size: CGSize
+    }
+
+    /// 扫描 Function Row，找出疑似系统关闭钮（供自动测试断言）。
+    static func findCloseControls() -> [CloseControlInfo] {
+        var found: [CloseControlInfo] = []
+        for root in functionRowRoots() {
+            collectCloseControls(in: root, into: &found)
+        }
+        return found
+    }
+
+    /// 仍可见（未隐藏且有尺寸）的关闭钮数量。
+    static func visibleCloseControlCount() -> Int {
+        findCloseControls().filter { !$0.hidden && $0.alpha > 0.01 && ($0.size.width > 1 || $0.size.height > 1) }.count
+    }
+
+    static func logCloseControlProbe(tag: String) {
+        let all = findCloseControls()
+        let visible = all.filter { !$0.hidden && $0.alpha > 0.01 && ($0.size.width > 1 || $0.size.height > 1) }
+        DebugLog.write(
+            "CLOSE_PROBE tag=\(tag) total=\(all.count) visible=\(visible.count) detail=\(visible.map { "\($0.title)/\($0.imageName)/\($0.actionName)" }.joined(separator: ","))"
+        )
+    }
+
+    /// DFR 开关不够时，藏掉 Function Row 上残留的系统关闭钮（切 F 键再切回常见）。
+    /// 匹配范围收窄，避免误伤 Dock / 操作条导致黑屏。
     static func hideLingeringCloseControls() {
         hideCloseBox()
-        guard let rowClass = NSClassFromString("NSFunctionRow") as? NSObject.Type else { return }
+        for root in functionRowRoots() {
+            hideCloseControls(in: root)
+        }
+    }
 
+    private static func functionRowRoots() -> [NSView] {
+        guard let rowClass = NSClassFromString("NSFunctionRow") as? NSObject.Type else { return [] }
         let selectors = ["_topLevelFunctionRowViews", "_topLevelViews"]
-        var views: [NSView] = []
         for name in selectors {
             let sel = NSSelectorFromString(name)
             guard rowClass.responds(to: sel),
                   let unmanaged = rowClass.perform(sel),
                   let array = unmanaged.takeUnretainedValue() as? [NSView]
             else { continue }
-            views = array
-            break
+            return array
         }
+        return []
+    }
 
-        for root in views {
-            hideCloseControls(in: root)
+    private static func isCloseControl(_ button: NSButton) -> Bool {
+        let title = button.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let imageName = button.image?.name()?.lowercased() ?? ""
+        let actionName = button.action.map { NSStringFromSelector($0).lowercased() } ?? ""
+        return title == "x"
+            || title == "✕"
+            || title == "×"
+            || imageName == "nstouchbarclosebutton"
+            || (imageName.contains("close") && actionName.contains("dismiss"))
+            || actionName.contains("dismisssystemmodal")
+    }
+
+    private static func collectCloseControls(in view: NSView, into out: inout [CloseControlInfo]) {
+        if let button = view as? NSButton, isCloseControl(button) {
+            out.append(
+                CloseControlInfo(
+                    title: button.title,
+                    imageName: button.image?.name() ?? "",
+                    actionName: button.action.map { NSStringFromSelector($0) } ?? "",
+                    hidden: button.isHidden,
+                    alpha: button.alphaValue,
+                    size: button.frame.size
+                )
+            )
+        }
+        if let stack = view as? NSStackView {
+            for arranged in stack.arrangedSubviews {
+                collectCloseControls(in: arranged, into: &out)
+            }
+        }
+        for subview in view.subviews {
+            collectCloseControls(in: subview, into: &out)
         }
     }
 
     private static func hideCloseControls(in view: NSView) {
-        if let button = view as? NSButton {
-            let title = button.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let imageName = button.image?.name()?.lowercased() ?? ""
-            let actionName = button.action.map { NSStringFromSelector($0).lowercased() } ?? ""
-            // 只匹配系统关闭钮本身，避免误伤 Dock / 操作条按钮导致黑屏
-            let looksLikeClose =
-                title == "x"
-                || title == "✕"
-                || title == "×"
-                || imageName == "nstouchbarclosebutton"
-                || (imageName.contains("close") && actionName.contains("dismiss"))
-            if looksLikeClose {
-                button.isHidden = true
-                button.alphaValue = 0
-                button.setFrameSize(.zero)
-            }
+        if let button = view as? NSButton, isCloseControl(button) {
+            button.isHidden = true
+            button.alphaValue = 0
+            button.setFrameSize(.zero)
         }
 
         if let stack = view as? NSStackView {
@@ -108,28 +164,30 @@ enum TouchBarBridge {
         NSTouchBarItem.perform(removeTraySel, with: item)
     }
 
-    /// placement：0 = 保留右侧 Control Strip（音量等）；1 = 占满整条。
-    /// 与 Pock 一致：present 时 trayIdentifier 传 nil，避免系统 modal 左侧留下 x 占位。
+    /// placement：0 = 保留 Control Strip；1 = 占满。
+    /// Control Strip 模式 tray 传 nil，避免左侧 x 占位（与 Pock 一致）。
     static func present(
         _ bar: NSTouchBar,
-        trayIdentifier: NSTouchBarItem.Identifier?,
-        placement: Int64 = 0
+        trayIdentifier: NSTouchBarItem.Identifier,
+        placement: Int64 = 1
     ) {
-        guard isAvailable else { return }
+        guard isAvailable, let presentFn else { return }
         hideCloseBox()
-        // Control Strip 模式不传 tray id；占满模式仍可传，便于从托盘按钮恢复。
-        let tray: NSString? = (placement == 0) ? nil : trayIdentifier.map { $0.rawValue as NSString }
-        presentFn?(
+        let tray: NSString? = (placement == 0) ? nil : (trayIdentifier.rawValue as NSString)
+        presentFn(
             NSTouchBar.self,
             presentSel,
             bar,
             placement,
             tray
         )
+        DebugLog.write(
+            "TouchBarBridge.present placement=\(placement) tray=\(tray != nil) visible=\(bar.isVisible)"
+        )
         DispatchQueue.main.async {
             hideLingeringCloseControls()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             hideLingeringCloseControls()
         }
     }
@@ -143,6 +201,7 @@ enum TouchBarBridge {
 enum TouchBarSetup {
     private static let domain = "com.apple.touchbar.agent" as CFString
     private static let modeKey = "PresentationModeGlobal" as CFString
+    private static let perAppKey = "PresentationModePerApp" as CFString
 
     static var presentationMode: String? {
         CFPreferencesAppSynchronize(domain)
@@ -163,22 +222,31 @@ enum TouchBarSetup {
         }
     }
 
-    /// 对齐 Pock：显示 Control Strip 时切到 `appWithControlStrip`，占满时用 `app`。
-    @discardableResult
-    static func applyLayout(showControlStrip: Bool) -> Bool {
-        let target = showControlStrip ? "appWithControlStrip" : "app"
-        if presentationMode == target { return true }
-        CFPreferencesSetAppValue(modeKey, target as CFString, domain)
-        let ok = CFPreferencesAppSynchronize(domain)
-        reloadControlStrip()
-        DebugLog.write("TouchBarSetup.applyLayout mode=\(target) ok=\(ok)")
-        return ok
+    /// 只读：尊重系统「按 App」设置，不改写用户偏好。
+    static func perAppMode(for bundleID: String) -> String? {
+        CFPreferencesAppSynchronize(domain)
+        guard let dict = CFPreferencesCopyAppValue(perAppKey, domain) as? [String: String] else {
+            return nil
+        }
+        return dict[bundleID]
     }
 
-    static func reloadControlStrip() {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        process.arguments = ["ControlStrip"]
-        try? process.run()
+    /// 前台 App 被设成 F1–F12 时，应让出 Touch Bar，不要盖住系统功能键。
+    static var frontmostForcesFunctionKeys: Bool {
+        guard let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else {
+            return false
+        }
+        // 自己在前台时不算「挡 Dock」
+        if bundleID == Bundle.main.bundleIdentifier { return false }
+        return perAppMode(for: bundleID) == "functionKeys"
+    }
+
+    /// 先保证能显示：不改系统 PresentationMode / 不碰 PresentationModePerApp。
+    @discardableResult
+    static func applyLayout(showControlStrip: Bool) -> Bool {
+        DebugLog.write(
+            "TouchBarSetup.applyLayout skip-force current=\(presentationMode ?? "nil") wantStrip=\(showControlStrip) frontFn=\(frontmostForcesFunctionKeys)"
+        )
+        return true
     }
 }

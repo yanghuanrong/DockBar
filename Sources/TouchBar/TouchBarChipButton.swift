@@ -22,7 +22,6 @@ final class TouchBarChipButton: NSButton {
     private func commonInit() {
         bezelStyle = .rounded
         isBordered = true
-        allowedTouchTypes = [.direct]
         target = self
         action = #selector(handleTap)
         font = .systemFont(ofSize: 12, weight: .semibold)

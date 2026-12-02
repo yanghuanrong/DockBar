@@ -1,50 +1,10 @@
 import AppKit
 import ApplicationServices
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let dock = DockBarController()
-
-    private lazy var enabledItem = NSMenuItem(
-        title: "在 Touch Bar 上显示 Dock",
-        action: #selector(toggleEnabled),
-        keyEquivalent: ""
-    )
-    private lazy var pinnedItem = NSMenuItem(
-        title: "只显示正在运行的 App",
-        action: #selector(togglePinned),
-        keyEquivalent: ""
-    )
-    private lazy var hideFinderItem = NSMenuItem(
-        title: "隐藏 Finder",
-        action: #selector(toggleHideFinder),
-        keyEquivalent: ""
-    )
-    private lazy var showTrashItem = NSMenuItem(
-        title: "显示废纸篓",
-        action: #selector(toggleShowTrash),
-        keyEquivalent: ""
-    )
-    private lazy var showControlStripItem = NSMenuItem(
-        title: "显示系统控制条",
-        action: #selector(toggleShowControlStrip),
-        keyEquivalent: ""
-    )
-    private lazy var permissionsItem = NSMenuItem(
-        title: "检查切换权限…",
-        action: #selector(checkPermissions),
-        keyEquivalent: ""
-    )
-    private lazy var testFinderItem = NSMenuItem(
-        title: "测试：切换到 Finder",
-        action: #selector(testSwitchFinder),
-        keyEquivalent: ""
-    )
-    private lazy var quitItem = NSMenuItem(
-        title: "退出 TouchBar",
-        action: #selector(NSApplication.terminate(_:)),
-        keyEquivalent: "q"
-    )
+    private lazy var settingsPanel = SettingsPanelController(dock: dock)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !ensureSingleInstance() {
@@ -79,6 +39,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DebugLog.write("debug.notification bundleID=\(bundleID)")
             _ = AppSwitcher.launch(bundleIdentifier: bundleID, fallbackURL: nil)
         }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.touchbar.debug.probe-close"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.dock.debugProbeCloseControls()
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.touchbar.debug.simulate-fn-cycle"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.dock.debugSimulateFnCycleAndProbe()
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.touchbar.debug.show-settings"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.showSettings()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -86,7 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        statusItem?.button?.performClick(nil)
+        showSettings()
         return false
     }
 
@@ -98,114 +82,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 accessibilityDescription: "TouchBar"
             )
             button.image?.isTemplate = true
+            button.target = self
+            button.action = #selector(showSettings)
         }
-
-        let menu = NSMenu()
-        menu.delegate = self
-        menu.addItem(enabledItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(pinnedItem)
-        menu.addItem(hideFinderItem)
-        menu.addItem(showTrashItem)
-        menu.addItem(showControlStripItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(permissionsItem)
-        menu.addItem(testFinderItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(quitItem)
-        item.menu = menu
+        // 不再挂菜单；点击直接打开设置面板
+        item.menu = nil
         statusItem = item
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        let available = TouchBarBridge.isAvailable
-        enabledItem.isEnabled = available
-        enabledItem.state = available && Settings.enabled ? .on : .off
-        enabledItem.title = available
-            ? "在 Touch Bar 上显示 Dock"
-            : "当前系统不支持 Touch Bar 接口"
-
-        pinnedItem.state = Settings.showPinned ? .off : .on
-        hideFinderItem.state = Settings.hideFinder ? .on : .off
-        showTrashItem.state = Settings.showTrash ? .on : .off
-        showControlStripItem.state = Settings.showControlStrip ? .on : .off
-    }
-
-    @objc private func toggleEnabled() {
-        Settings.enabled.toggle()
-        dock.setEnabled(Settings.enabled)
-    }
-
-    @objc private func togglePinned() {
-        Settings.showPinned.toggle()
-        dock.reloadFromSettings()
-    }
-
-    @objc private func toggleHideFinder() {
-        Settings.hideFinder.toggle()
-        dock.reloadFromSettings()
-    }
-
-    @objc private func toggleShowTrash() {
-        Settings.showTrash.toggle()
-        dock.reloadFromSettings()
-    }
-
-    @objc private func toggleShowControlStrip() {
-        Settings.showControlStrip.toggle()
-        dock.reloadLayout()
-    }
-
-    @objc private func testSwitchFinder() {
-        dock.debugSwitchToFinder()
-    }
-
-    @objc private func checkPermissions() {
-        AppSwitcher.promptAccessibilityIfNeeded()
-        let status = AppSwitcher.permissionStatus()
-        DebugLog.write("permissions ax=\(status.ax) automation=\(status.automation) detail=\(status.detail)")
-
-        let sky = SkyLightBridge.isAvailable
-        if status.automation && sky && status.ax {
-            showAlert(
-                title: "权限状态",
-                message: """
-                自动化(System Events): 已开启
-                跨桌面接口(SkyLight): 可用
-                辅助功能: 已开启
-
-                可以切换 App，也能从托盘恢复最小化窗口。
-                """
-            )
-        } else {
-            showAlert(
-                title: "权限不完整",
-                message: """
-                自动化: \(status.automation ? "已开启" : "未开启")
-                跨桌面接口: \(sky ? "可用" : "不可用")
-                辅助功能: \(status.ax ? "已开启" : "未开启") ← 恢复最小化窗口必需
-
-                请到 系统设置 → 隐私与安全性：
-                1. 自动化：勾选 TouchBar →「系统事件」
-                2. 辅助功能：勾选 /Applications/TouchBar.app
-
-                注意：开发期每次重新 codesign 后，辅助功能可能要重新勾选一次。
-                """
-            )
-            openPrivacySettings()
-        }
-    }
-
-    private func openPrivacySettings() {
-        let urls = [
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
-        ]
-        for raw in urls {
-            if let url = URL(string: raw) {
-                NSWorkspace.shared.open(url)
-            }
-        }
+    @objc private func showSettings() {
+        DebugLog.write("settingsPanel.show")
+        settingsPanel.show()
     }
 
     private func showAlert(title: String, message: String) {
@@ -223,6 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         if let other = running.first {
             other.activate(options: [.activateIgnoringOtherApps])
+            DistributedNotificationCenter.default().postNotificationName(
+                Notification.Name("com.yanghuanrong.touchbar.debug.show-settings"),
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
             return false
         }
         return true
