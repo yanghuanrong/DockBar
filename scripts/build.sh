@@ -30,6 +30,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_FILE" "$APP/Contents/MacOS/$APP_NAME"
 strip -S "$APP/Contents/MacOS/$APP_NAME" || true
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 echo "Version: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"))"
 
 # 固定 identifier，减轻辅助功能 TCC 因签名抖动反复失效（ad-hoc 仍会在二进制变更后失效）

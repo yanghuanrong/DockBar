@@ -8,6 +8,8 @@
 	<string>DockBar</string>
 	<key>CFBundleExecutable</key>
 	<string>DockBar</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.yanghuanrong.dockbar</string>
 	<key>CFBundleInfoDictionaryVersion</key>
