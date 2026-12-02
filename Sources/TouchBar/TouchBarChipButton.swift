@@ -1,11 +1,8 @@
 import AppKit
 
-/// Touch Bar 上可点的文字按钮（操作用）。
-final class TouchBarChipButton: NSView {
+/// Touch Bar 操作条按钮（NSButton，保证能画出来）。
+final class TouchBarChipButton: NSButton {
     var onTap: (() -> Void)?
-
-    private let label = NSTextField(labelWithString: "")
-    private var touchActive = false
 
     convenience init(title: String, systemImage: String? = nil) {
         self.init(frame: .zero)
@@ -23,77 +20,35 @@ final class TouchBarChipButton: NSView {
     }
 
     private func commonInit() {
+        bezelStyle = .rounded
+        isBordered = true
         allowedTouchTypes = [.direct]
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = NSColor.systemBlue.cgColor
-
-        label.isBezeled = false
-        label.isEditable = false
-        label.isSelectable = false
-        label.drawsBackground = false
-        label.textColor = .white
-        label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.alignment = .center
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor)
-        ])
+        target = self
+        action = #selector(handleTap)
+        font = .systemFont(ofSize: 12, weight: .semibold)
+        contentTintColor = .white
+        if #available(macOS 11.0, *) {
+            bezelColor = .systemBlue
+        }
     }
 
     func setTitle(_ title: String, systemImage: String? = nil) {
-        if let systemImage,
-           let image = NSImage(systemSymbolName: systemImage, accessibilityDescription: title) {
-            let attachment = NSTextAttachment()
-            attachment.image = image
-            let attributed = NSMutableAttributedString(attachment: attachment)
-            attributed.append(NSAttributedString(string: " \(title)", attributes: [
-                .foregroundColor: NSColor.white,
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium)
-            ]))
-            label.attributedStringValue = attributed
+        self.title = title
+        if let systemImage {
+            image = NSImage(systemSymbolName: systemImage, accessibilityDescription: title)
+            imagePosition = .imageLeading
         } else {
-            label.stringValue = title
+            image = nil
+            imagePosition = .noImage
         }
-        invalidateIntrinsicContentSize()
+        sizeToFit()
+        var frame = self.frame
+        frame.size.height = 28
+        frame.size.width = max(frame.width + 8, 52)
+        self.frame = frame
     }
 
-    override var intrinsicContentSize: NSSize {
-        let size = label.intrinsicContentSize
-        return NSSize(width: max(44, size.width + 20), height: 28)
-    }
-
-    override func touchesBegan(with event: NSEvent) {
-        touchActive = true
-        layer?.backgroundColor = NSColor.systemBlue.blended(withFraction: 0.25, of: .white)?.cgColor
-            ?? NSColor.systemBlue.cgColor
-    }
-
-    override func touchesEnded(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.systemBlue.cgColor
-        defer { touchActive = false }
-        guard touchActive else { return }
-        onTap?()
-    }
-
-    override func touchesCancelled(with event: NSEvent) {
-        touchActive = false
-        layer?.backgroundColor = NSColor.systemBlue.cgColor
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        touchActive = true
-        layer?.backgroundColor = NSColor.systemBlue.blended(withFraction: 0.25, of: .white)?.cgColor
-            ?? NSColor.systemBlue.cgColor
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.systemBlue.cgColor
-        defer { touchActive = false }
-        guard touchActive, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+    @objc private func handleTap() {
         onTap?()
     }
 }

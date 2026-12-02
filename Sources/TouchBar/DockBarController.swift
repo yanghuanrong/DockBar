@@ -157,10 +157,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         mode = .dock
         actionTile = nil
         actionWindows = []
-        // 切换 defaultItemIdentifiers 前必须先 dismiss，否则系统 modal 会黑屏
-        dismiss()
-        touchBar.defaultItemIdentifiers = [dockID]
-        presentCurrent()
+        switchPresentedIdentifiers([dockID], reason: "dock")
     }
 
     private func presentActions(for tile: DockTile) {
@@ -169,18 +166,26 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionTile = tile
         actionWindows = tile.kind == .app ? DockAppMenu.windows(for: tile) : []
         rebuildActionsBar()
-        dismiss()
-        touchBar.defaultItemIdentifiers = [actionsID]
-        presentCurrent()
+        switchPresentedIdentifiers([actionsID], reason: "actions")
         DebugLog.write("presentActions ready windows=\(actionWindows.count)")
+    }
+
+    private func switchPresentedIdentifiers(_ ids: [NSTouchBarItem.Identifier], reason: String) {
+        guard TouchBarBridge.isAvailable, Settings.enabled else { return }
+        let placement: Int64 = Settings.showControlStrip ? 0 : 1
+        // 先 dismiss 再改 identifiers，再 present，避免黑屏
+        TouchBarBridge.dismiss(touchBar)
+        touchBar.defaultItemIdentifiers = ids
+        TouchBarBridge.hideCloseBox()
+        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
+        DebugLog.write("switchPresented reason=\(reason) ids=\(ids.map(\.rawValue)) placement=\(placement)")
     }
 
     private func presentCurrent() {
         guard TouchBarBridge.isAvailable, Settings.enabled else { return }
         let placement: Int64 = Settings.showControlStrip ? 0 : 1
-        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
-        // 只藏系统关闭钮，不做激进的 Function Row 遍历（会误伤内容导致黑屏）
         TouchBarBridge.hideCloseBox()
+        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
     }
 
     func reloadLayout() {
@@ -223,9 +228,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
-        // 让子视图能收到 Touch Bar 的 direct 触摸
-        scrollView.allowedTouchTypes = [.direct]
-        stackView.allowedTouchTypes = [.direct]
     }
 
     private func configureActionsScrollView() {
@@ -244,8 +246,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsScrollView.scrollerStyle = .overlay
         actionsScrollView.autohidesScrollers = true
         actionsScrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
-        actionsScrollView.allowedTouchTypes = [.direct]
-        actionsStackView.allowedTouchTypes = [.direct]
     }
 
     private func rebuildActionsBar() {
@@ -475,6 +475,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         let idleAlpha: CGFloat = (displayTile.isRunning || displayTile.kind == .trash || displayTile.kind == .folder) ? 1 : 0.42
+        button.wantsLayer = true
         if displayTile.isLaunching {
             let bounce = abs(sin(Double(bouncePhase) * .pi / 5))
             button.alphaValue = CGFloat(0.55 + 0.45 * bounce)
@@ -484,11 +485,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             button.layer?.transform = CATransform3DIdentity
         }
 
+        button.layer?.cornerRadius = 6
         button.layer?.backgroundColor = displayTile.isFrontmost
             ? NSColor.darkGray.cgColor
             : NSColor.clear.cgColor
         applyBadge(to: button, label: displayTile.badgeLabel)
-        button.toolTipText = displayTile.displayName
+        button.toolTip = displayTile.displayName
     }
 
     private func handleDrop(at index: Int, urls: [URL]) -> Bool {

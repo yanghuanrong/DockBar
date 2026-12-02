@@ -1,21 +1,12 @@
 import AppKit
 
-/// Touch Bar Dock 图标：自定义 view 接收 `.direct` 触摸，短按 / 长按分开处理。
-final class DockTileButton: NSView {
+/// Touch Bar Dock 图标：用 NSButton 保证能画出来；用 .direct 触摸区分短按 / 长按。
+final class DockTileButton: NSButton {
     var tileIndex: Int = 0
-    override var tag: Int { tileIndex }
-    var image: NSImage? {
-        didSet { imageView.image = image }
-    }
-    var toolTipText: String? {
-        didSet { toolTip = toolTipText }
-    }
-
     var onTap: ((DockTileButton) -> Void)?
     var onLongPress: ((DockTileButton) -> Void)?
     var onDropURLs: ((Int, [URL]) -> Bool)?
 
-    private let imageView = NSImageView()
     private var holdTimer: Timer?
     private var longPressFired = false
     private var touchActive = false
@@ -32,28 +23,25 @@ final class DockTileButton: NSView {
     }
 
     private func commonInit() {
+        bezelStyle = .regularSquare
+        isBordered = false
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        focusRingType = .none
+        // Touch Bar 触摸是 direct；系统默认按钮也能正常绘制
         allowedTouchTypes = [.direct]
-        wantsLayer = true
-        layer?.cornerRadius = 6
-
-        imageView.imageScaling = .scaleProportionallyDown
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            imageView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-            imageView.widthAnchor.constraint(equalToConstant: 24),
-            imageView.heightAnchor.constraint(equalToConstant: 24)
-        ])
-
+        // 不用 target/action，避免和长按抢事件
+        target = nil
+        action = nil
         registerForDraggedTypes([.fileURL])
     }
 
-    override var acceptsFirstResponder: Bool { true }
+    override var tag: Int {
+        get { tileIndex }
+        set { tileIndex = newValue }
+    }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    // MARK: - Touch Bar touches
+    // MARK: - Touch Bar
 
     override func touchesBegan(with event: NSEvent) {
         touchActive = true
@@ -62,10 +50,8 @@ final class DockTileButton: NSView {
     }
 
     override func touchesMoved(with event: NSEvent) {
-        // 移动过多则取消长按，仍可能短按
         guard touchActive, let touch = event.touches(for: self).first else { return }
-        let point = touch.location(in: self)
-        if !bounds.insetBy(dx: -6, dy: -6).contains(point) {
+        if !bounds.insetBy(dx: -8, dy: -8).contains(touch.location(in: self)) {
             cancelHoldTimer()
         }
     }
@@ -95,6 +81,7 @@ final class DockTileButton: NSView {
         touchActive = true
         longPressFired = false
         armHoldTimer()
+        // 不调用 super，避免 NSButton 内部 tracking 吃掉长按
     }
 
     override func mouseUp(with event: NSEvent) {
