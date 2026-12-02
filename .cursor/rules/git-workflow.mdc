@@ -1,0 +1,12 @@
+---
+description: TouchBar 仓库禁止直推默认分支，必须走 PR + CI
+alwaysApply: true
+---
+
+# Git 工作流
+
+- **禁止**向 `mster` 直接 `git push`（含 force push）。
+- 所有改动：新建 `feature/*` / `fix/*` / `chore/*` / `docs/*` 分支 → 推远程 → 开 PR。
+- 仓库已开 **Auto-merge**：CI `build` 绿灯后自动 squash 合并，无需人工点 Merge。
+- 创建 PR 后执行 `gh pr merge --auto --squash`（若 `enable-auto-merge` workflow 未触发）。
+- 不要修改 git config；不要跳过 hooks。
