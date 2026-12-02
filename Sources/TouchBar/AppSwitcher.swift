@@ -70,6 +70,7 @@ enum AppSwitcher {
             DispatchQueue.main.async {
                 if activateViaSystemEvents(bundleIdentifier: bundleIdentifier) { return }
                 if activateViaAppleScriptApp(bundleIdentifier: bundleIdentifier) { return }
+                if reopenApplication(bundleIdentifier: bundleIdentifier) { return }
                 if let url { _ = openURL(url) }
             }
         }
@@ -84,11 +85,20 @@ enum AppSwitcher {
             return false
         }
 
+        // 先 AX 还原（不抢前台）；System Events 放到 makeFront 之后，避免未切 Space 就激活
+        if AXIsProcessTrusted() {
+            let early = deminimizeViaAX(pid: pid)
+            DebugLog.write("AppSwitcher.deminimize.earlyAX ok=\(early)")
+        }
+
         let candidates = windowsToRaise(of: pid)
         DebugLog.write(
             "AppSwitcher.candidates pid=\(pid) count=\(candidates.count) ids=\(candidates.prefix(8).map { "\($0.id):\($0.spaces)" }.joined(separator: ","))"
         )
-        guard !candidates.isEmpty else { return false }
+        guard !candidates.isEmpty else {
+            let restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: true)
+            return restored && frontmostBundleID() == bundleID
+        }
 
         for item in candidates.prefix(8) {
             if isSuperseded(serial) { return true }
@@ -111,18 +121,20 @@ enum AppSwitcher {
                 }
             }
 
-            // 2) 聚焦窗口
+            // 2) 聚焦窗口，并再清一次最小化（切 Space 后状态可能仍粘着）
             let okFront = SkyLightBridge.makeFront(pid: pid, window: wid)
             DebugLog.write("AppSwitcher.makeFront wid=\(wid) spaces=\(targetSpaces) ok=\(okFront)")
             guard okFront else { continue }
-
-            if AXIsProcessTrusted(), let element = axWindow(pid: pid, window: wid) {
-                AXUIElementSetMessagingTimeout(element, 0.35)
-                AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            var restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
+            if AXIsProcessTrusted() && hasMinimizedWindow(pid: pid) {
+                _ = reopenApplication(bundleIdentifier: bundleID)
+                restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false) || restored
+            } else if !AXIsProcessTrusted() && !restored {
+                _ = reopenApplication(bundleIdentifier: bundleID)
             }
 
             // 3) 校验：前台对 +（有目标桌面时）该屏当前桌面要对
+            //    有 AX 时可确认窗口已取消最小化；无 AX 时只能尽力 deminimize/reopen
             let started = Date()
             while Date().timeIntervalSince(started) < 1.5 {
                 if isSuperseded(serial) { return true }
@@ -131,23 +143,28 @@ enum AppSwitcher {
                     guard let target = targetSpaces.first else { return true }
                     return SkyLightBridge.currentSpace(onDisplayContaining: target) == target
                 }()
-                if frontOK && spaceOK {
+                let visibleOK = AXIsProcessTrusted() ? !hasMinimizedWindow(pid: pid) : true
+                if frontOK && spaceOK && visibleOK {
                     DebugLog.write(
-                        "AppSwitcher.raised front=\(frontmostBundleID() ?? "?") space=\(targetSpaces.first.map(String.init) ?? "-")"
+                        "AppSwitcher.raised front=\(frontmostBundleID() ?? "?") space=\(targetSpaces.first.map(String.init) ?? "-") restored=\(restored)"
                     )
                     return true
                 }
                 Thread.sleep(forTimeInterval: 0.05)
             }
 
-            // 前台对了也算阶段性成功（桌面动画可能慢）
+            // 前台对了也算阶段性成功（桌面动画可能慢）；有 AX 时仍要求已还原
             if frontmostBundleID() == bundleID {
+                _ = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
                 if let target = targetSpaces.first {
                     _ = SkyLightBridge.switchToSpace(target)
                     Thread.sleep(forTimeInterval: 0.25)
                     _ = SkyLightBridge.makeFront(pid: pid, window: wid)
                 }
-                return frontmostBundleID() == bundleID
+                if AXIsProcessTrusted() {
+                    return !hasMinimizedWindow(pid: pid)
+                }
+                return true
             }
         }
         return false
@@ -178,7 +195,118 @@ enum AppSwitcher {
                 onOther.append(item)
             }
         }
-        return onOther + unknown + onCurrent
+        // 有明确 Space 的窗口优先；空 spaces 常是占位/最小化残留，最后再试
+        return onOther + onCurrent + unknown
+    }
+
+    /// 还原最小化窗口。优先 AX；无 AX 时走 System Events（同样需要辅助功能授权）。
+    @discardableResult
+    private static func deminimizeWindows(pid: pid_t, bundleID: String, bringFront: Bool) -> Bool {
+        if AXIsProcessTrusted() {
+            _ = deminimizeViaAX(pid: pid)
+            if hasMinimizedWindow(pid: pid) {
+                _ = deminimizeViaSystemEvents(bundleIdentifier: bundleID, bringFront: bringFront)
+            }
+            return !hasMinimizedWindow(pid: pid)
+        }
+
+        // 无 AX 时无法可靠探测；SE 脚本无报错即视为完成（含「本来就没最小化」）
+        return deminimizeViaSystemEvents(bundleIdentifier: bundleID, bringFront: bringFront)
+    }
+
+    @discardableResult
+    private static func deminimizeViaAX(pid: pid_t) -> Bool {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.8)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success else {
+            return false
+        }
+        var changed = false
+        for element in (value as? [AXUIElement]) ?? [] {
+            var minimized: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimized)
+            guard (minimized as? Bool) == true else { continue }
+            if AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success {
+                _ = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    private static func deminimizeViaSystemEvents(bundleIdentifier: String, bringFront: Bool) -> Bool {
+        let escaped = escape(bundleIdentifier)
+        let frontLine = bringFront ? "set frontmost to true" : ""
+        let source = """
+        tell application "System Events"
+          tell (first process whose bundle identifier is "\(escaped)")
+            \(frontLine)
+            set restoredCount to 0
+            repeat with w in windows
+              try
+                if value of attribute "AXMinimized" of w is true then
+                  set value of attribute "AXMinimized" of w to false
+                  set restoredCount to restoredCount + 1
+                end if
+              end try
+            end repeat
+            return restoredCount
+          end tell
+        end tell
+        """
+        var error: NSDictionary?
+        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error {
+            DebugLog.write("AppSwitcher.deminimize.SE error=\(error)")
+            if String(describing: error).contains("-25211") {
+                warnIfAccessibilityMissing()
+            }
+            return false
+        }
+        let restoredCount = Int(result?.int32Value ?? 0)
+        DebugLog.write("AppSwitcher.deminimize.SE restoredCount=\(restoredCount) bringFront=\(bringFront)")
+        return true
+    }
+
+    /// 部分 App 对 `reopen` 会自己取消最小化（不依赖辅助功能，作为弱兜底）。
+    @discardableResult
+    private static func reopenApplication(bundleIdentifier: String) -> Bool {
+        let escaped = escape(bundleIdentifier)
+        let source = """
+        tell application id "\(escaped)"
+          try
+            reopen
+          end try
+          activate
+        end tell
+        """
+        var error: NSDictionary?
+        _ = NSAppleScript(source: source)?.executeAndReturnError(&error)
+        if let error {
+            DebugLog.write("AppSwitcher.reopen error=\(error)")
+            return false
+        }
+        DebugLog.write("AppSwitcher.reopen ok id=\(bundleIdentifier)")
+        return true
+    }
+
+    private static func hasMinimizedWindow(pid: pid_t) -> Bool {
+        // AX 可读时直接查；不可信时保守返回 false，避免挡住 makeFront 成功路径
+        guard AXIsProcessTrusted() else { return false }
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.35)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success else {
+            return false
+        }
+        for element in (value as? [AXUIElement]) ?? [] {
+            var minimized: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &minimized)
+            if (minimized as? Bool) == true { return true }
+        }
+        return false
     }
 
     private static func normalWindows(of pid: pid_t) -> [CGWindowID] {
@@ -238,14 +366,42 @@ enum AppSwitcher {
 
     // MARK: - Permissions / fallbacks
 
-    private static var didPrompt = false
+    private static var didPromptAX = false
+    private static var didWarnMissingAX = false
 
     static func ensurePermissions() {
-        guard !didPrompt else { return }
-        didPrompt = true
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        let trusted = AXIsProcessTrustedWithOptions(opts)
-        DebugLog.write("AX trusted=\(trusted) sky=\(SkyLightBridge.isAvailable)")
+        let trusted = AXIsProcessTrusted()
+        if !trusted && !didPromptAX {
+            didPromptAX = true
+            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(opts)
+        }
+        DebugLog.write("AX trusted=\(AXIsProcessTrusted()) sky=\(SkyLightBridge.isAvailable)")
+    }
+
+    /// 还原最小化窗口需要辅助功能；缺失时打开设置页（只提示一次）。
+    static func warnIfAccessibilityMissing() {
+        guard !AXIsProcessTrusted(), !didWarnMissingAX else { return }
+        didWarnMissingAX = true
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.messageText = "需要辅助功能权限"
+            alert.informativeText = """
+            从 Dock 托盘恢复最小化窗口需要「辅助功能」。
+
+            请到 系统设置 → 隐私与安全性 → 辅助功能
+            开启 TouchBar（路径应为 /Applications/TouchBar.app）。
+            若列表里有多个 TouchBar，先删掉旧的再重新打开本应用勾选。
+            """
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "打开设置")
+            alert.addButton(withTitle: "稍后")
+            if alert.runModal() == .alertFirstButtonReturn {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        }
     }
 
     static func permissionStatus() -> (ax: Bool, automation: Bool, detail: String) {
@@ -264,7 +420,16 @@ enum AppSwitcher {
         let escaped = escape(bundleIdentifier)
         let source = """
         tell application "System Events"
-          set frontmost of first process whose bundle identifier is "\(escaped)" to true
+          tell (first process whose bundle identifier is "\(escaped)")
+            set frontmost to true
+            repeat with w in windows
+              try
+                if value of attribute "AXMinimized" of w is true then
+                  set value of attribute "AXMinimized" of w to false
+                end if
+              end try
+            end repeat
+          end tell
           delay 0.05
           return bundle identifier of first process whose frontmost is true
         end tell
@@ -288,6 +453,15 @@ enum AppSwitcher {
         tell application id "\(escaped)" to activate
         delay 0.1
         tell application "System Events"
+          tell (first process whose bundle identifier is "\(escaped)")
+            repeat with w in windows
+              try
+                if value of attribute "AXMinimized" of w is true then
+                  set value of attribute "AXMinimized" of w to false
+                end if
+              end try
+            end repeat
+          end tell
           return bundle identifier of first process whose frontmost is true
         end tell
         """
