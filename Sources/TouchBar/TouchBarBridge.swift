@@ -6,7 +6,7 @@ import Darwin
 enum TouchBarBridge {
     private typealias SetPresenceFn = @convention(c) (CFString, Bool) -> Void
     private typealias CloseBoxFn = @convention(c) (Bool) -> Void
-    private typealias PresentFn = @convention(c) (AnyClass, Selector, NSTouchBar, Int64, NSString) -> Void
+    private typealias PresentFn = @convention(c) (AnyClass, Selector, NSTouchBar, Int64, NSString?) -> Void
 
     private static let dfr = dlopen(
         "/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation",
@@ -57,10 +57,20 @@ enum TouchBarBridge {
         NSTouchBarItem.perform(removeTraySel, with: item)
     }
 
-    /// placement 1 = 占满整条 Touch Bar（含 Control Strip 区域）
-    static func present(_ bar: NSTouchBar, trayIdentifier: NSTouchBarItem.Identifier) {
+    /// placement：0 = 保留右侧 Control Strip（音量等）；1 = 占满整条。
+    static func present(
+        _ bar: NSTouchBar,
+        trayIdentifier: NSTouchBarItem.Identifier?,
+        placement: Int64 = 0
+    ) {
         guard isAvailable else { return }
-        presentFn?(NSTouchBar.self, presentSel, bar, 1, trayIdentifier.rawValue as NSString)
+        presentFn?(
+            NSTouchBar.self,
+            presentSel,
+            bar,
+            placement,
+            trayIdentifier.map { $0.rawValue as NSString }
+        )
     }
 
     static func dismiss(_ bar: NSTouchBar) {
@@ -90,5 +100,24 @@ enum TouchBarSetup {
         case "app": return "仅 App 控制"
         case let other?: return other
         }
+    }
+
+    /// 对齐 Pock：显示 Control Strip 时切到 `appWithControlStrip`，占满时用 `app`。
+    @discardableResult
+    static func applyLayout(showControlStrip: Bool) -> Bool {
+        let target = showControlStrip ? "appWithControlStrip" : "app"
+        if presentationMode == target { return true }
+        CFPreferencesSetAppValue(modeKey, target as CFString, domain)
+        let ok = CFPreferencesAppSynchronize(domain)
+        reloadControlStrip()
+        DebugLog.write("TouchBarSetup.applyLayout mode=\(target) ok=\(ok)")
+        return ok
+    }
+
+    static func reloadControlStrip() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        process.arguments = ["ControlStrip"]
+        try? process.run()
     }
 }

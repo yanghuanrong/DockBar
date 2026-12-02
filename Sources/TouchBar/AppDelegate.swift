@@ -25,6 +25,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         action: #selector(toggleShowTrash),
         keyEquivalent: ""
     )
+    private lazy var showControlStripItem = NSMenuItem(
+        title: "显示系统控制条",
+        action: #selector(toggleShowControlStrip),
+        keyEquivalent: ""
+    )
     private lazy var permissionsItem = NSMenuItem(
         title: "检查切换权限…",
         action: #selector(checkPermissions),
@@ -102,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(pinnedItem)
         menu.addItem(hideFinderItem)
         menu.addItem(showTrashItem)
+        menu.addItem(showControlStripItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(permissionsItem)
         menu.addItem(testFinderItem)
@@ -122,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pinnedItem.state = Settings.showPinned ? .off : .on
         hideFinderItem.state = Settings.hideFinder ? .on : .off
         showTrashItem.state = Settings.showTrash ? .on : .off
+        showControlStripItem.state = Settings.showControlStrip ? .on : .off
     }
 
     @objc private func toggleEnabled() {
@@ -142,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleShowTrash() {
         Settings.showTrash.toggle()
         dock.reloadFromSettings()
+    }
+
+    @objc private func toggleShowControlStrip() {
+        Settings.showControlStrip.toggle()
+        dock.reloadLayout()
     }
 
     @objc private func testSwitchFinder() {

@@ -56,10 +56,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         TouchBarBridge.addTrayItem(trayItem)
         startObserving()
         refresh(forceRebuild: true)
+        TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
 
         if Settings.enabled {
             present()
-            DebugLog.write("DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count)")
+            DebugLog.write(
+                "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) controlStrip=\(Settings.showControlStrip)"
+            )
         }
 
         keepAliveTimer = Timer.scheduledTimer(withTimeInterval: Metrics.keepAliveInterval, repeats: true) { [weak self] _ in
@@ -102,7 +105,16 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     private func present() {
         guard TouchBarBridge.isAvailable, Settings.enabled else { return }
-        TouchBarBridge.present(touchBar, trayIdentifier: trayID)
+        let placement: Int64 = Settings.showControlStrip ? 0 : 1
+        TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
+    }
+
+    func reloadLayout() {
+        TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
+        dismiss()
+        if Settings.enabled {
+            present()
+        }
     }
 
     private func dismiss() {

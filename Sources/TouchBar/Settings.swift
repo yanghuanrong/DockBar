@@ -5,6 +5,7 @@ enum SettingsKey {
     static let showPinned = "showPinned"
     static let hideFinder = "hideFinder"
     static let showTrash = "showTrash"
+    static let showControlStrip = "showControlStrip"
 }
 
 enum Settings {
@@ -15,7 +16,8 @@ enum Settings {
             SettingsKey.enabled: true,
             SettingsKey.showPinned: true,
             SettingsKey.hideFinder: true,
-            SettingsKey.showTrash: true
+            SettingsKey.showTrash: true,
+            SettingsKey.showControlStrip: true
         ])
     }
 
@@ -38,5 +40,11 @@ enum Settings {
     static var showTrash: Bool {
         get { defaults.bool(forKey: SettingsKey.showTrash) }
         set { defaults.set(newValue, forKey: SettingsKey.showTrash) }
+    }
+
+    /// true = 右侧保留系统 Control Strip（音量等）；false = Dock 占满整条
+    static var showControlStrip: Bool {
+        get { defaults.bool(forKey: SettingsKey.showControlStrip) }
+        set { defaults.set(newValue, forKey: SettingsKey.showControlStrip) }
     }
 }
