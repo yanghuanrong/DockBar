@@ -10,6 +10,8 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         static let barHeight: CGFloat = 30
         static let maxWidth: CGFloat = 1000
         static let keepAliveInterval: TimeInterval = 8.0
+        static let badgePollInterval: TimeInterval = 1.0
+        static let badgeTag = 91001
     }
 
     private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.tray")
@@ -42,13 +44,19 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private let scrollView = NSScrollView()
     private let stackView = NSStackView()
     private var tiles: [DockTile] = []
-    private var buttons: [NSButton] = []
+    private var buttons: [DockTileButton] = []
     private var observers: [NSObjectProtocol] = []
     private var runningAppsObservation: NSKeyValueObservation?
     private var keepAliveTimer: Timer?
+    private var badgeTimer: Timer?
     private var refreshWorkItem: DispatchWorkItem?
     private var isStarted = false
     private var lastInteractionAt = Date.distantPast
+    private var lastBadgeFingerprint = ""
+    private var launchingKeys = Set<String>()
+    private var bounceTimer: Timer?
+    private var bouncePhase = 0
+    private weak var activeMenuButton: DockTileButton?
 
     func start() {
         guard !isStarted else { return }
@@ -72,6 +80,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         keepAliveTimer = Timer.scheduledTimer(withTimeInterval: Metrics.keepAliveInterval, repeats: true) { [weak self] _ in
             self?.keepAlive()
         }
+        badgeTimer = Timer.scheduledTimer(withTimeInterval: Metrics.badgePollInterval, repeats: true) { [weak self] _ in
+            self?.pollBadges()
+        }
     }
 
     func stop() {
@@ -79,6 +90,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         isStarted = false
         keepAliveTimer?.invalidate()
         keepAliveTimer = nil
+        badgeTimer?.invalidate()
+        badgeTimer = nil
+        bounceTimer?.invalidate()
+        bounceTimer = nil
         refreshWorkItem?.cancel()
         stopObserving()
         dismiss()
@@ -216,7 +231,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             switch tile.kind {
             case .divider:
                 stackView.addArrangedSubview(makeDivider())
-            case .app, .trash:
+            case .app, .trash, .folder:
                 let button = makeButton(tile: tile, index: index)
                 buttons.append(button)
                 stackView.addArrangedSubview(button)
@@ -240,14 +255,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         return view
     }
 
-    private func makeButton(tile: DockTile, index: Int) -> NSButton {
-        let button = NSButton(frame: NSRect(x: 0, y: 0, width: Metrics.tileWidth, height: Metrics.barHeight))
+    private func makeButton(tile: DockTile, index: Int) -> DockTileButton {
+        let button = DockTileButton(frame: NSRect(x: 0, y: 0, width: Metrics.tileWidth, height: Metrics.barHeight))
         button.bezelStyle = .regularSquare
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.imageScaling = .scaleProportionallyDown
         button.focusRingType = .none
         button.tag = index
+        button.tileIndex = index
         button.target = self
         button.action = #selector(tileClicked(_:))
         button.translatesAutoresizingMaskIntoConstraints = false
@@ -255,6 +271,17 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             button.widthAnchor.constraint(equalToConstant: Metrics.tileWidth),
             button.heightAnchor.constraint(equalToConstant: Metrics.barHeight)
         ])
+
+        let press = NSPressGestureRecognizer(target: self, action: #selector(tileLongPressed(_:)))
+        press.minimumPressDuration = 0.45
+        press.allowableMovement = 8
+        button.addGestureRecognizer(press)
+
+        button.registerForDraggedTypes([.fileURL])
+        button.onDropURLs = { [weak self] index, urls in
+            self?.handleDrop(at: index, urls: urls) ?? false
+        }
+
         applyAppearance(to: button, tile: tile)
         return button
     }
@@ -262,30 +289,139 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private func applyAppearances() {
         var buttonIndex = 0
         for (index, tile) in tiles.enumerated() {
-            guard tile.kind == .app || tile.kind == .trash else { continue }
+            guard tile.kind == .app || tile.kind == .trash || tile.kind == .folder else { continue }
             guard buttonIndex < buttons.count else { break }
             let button = buttons[buttonIndex]
             button.tag = index
+            button.tileIndex = index
             applyAppearance(to: button, tile: tile)
             buttonIndex += 1
         }
     }
 
-    private func applyAppearance(to button: NSButton, tile: DockTile) {
-        if let url = tile.url, let image = IconCache.image(for: url, pointSize: Metrics.iconSize) {
+    private func applyAppearance(to button: DockTileButton, tile: DockTile) {
+        var displayTile = tile
+        if tile.kind == .app, let key = launchingKey(for: tile), launchingKeys.contains(key) {
+            displayTile.isLaunching = true
+            if tile.isRunning {
+                launchingKeys.remove(key)
+                displayTile.isLaunching = false
+                stopBounceIfIdle()
+            }
+        }
+
+        if let url = displayTile.url, let image = IconCache.image(for: url, pointSize: Metrics.iconSize) {
             button.image = image
+        } else if displayTile.kind == .folder {
+            button.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: "Folder")
         } else {
             button.image = nil
         }
-        button.alphaValue = (tile.isRunning || tile.kind == .trash) ? 1 : 0.42
+
+        let idleAlpha: CGFloat = (displayTile.isRunning || displayTile.kind == .trash || displayTile.kind == .folder) ? 1 : 0.42
         button.wantsLayer = true
+        if displayTile.isLaunching {
+            let bounce = abs(sin(Double(bouncePhase) * .pi / 5))
+            button.alphaValue = CGFloat(0.55 + 0.45 * bounce)
+            button.layer?.transform = CATransform3DMakeTranslation(0, CGFloat(bounce * 3 - 1.5), 0)
+        } else {
+            button.alphaValue = idleAlpha
+            button.layer?.transform = CATransform3DIdentity
+        }
+
         button.layer?.cornerRadius = 6
-        button.layer?.backgroundColor = tile.isFrontmost
+        button.layer?.backgroundColor = displayTile.isFrontmost
             ? NSColor.darkGray.cgColor
             : NSColor.clear.cgColor
+        applyBadge(to: button, label: displayTile.badgeLabel)
+        button.toolTip = displayTile.displayName
     }
 
-    @objc private func tileClicked(_ sender: NSButton) {
+    private func handleDrop(at index: Int, urls: [URL]) -> Bool {
+        guard index >= 0, index < tiles.count, !urls.isEmpty else { return false }
+        let tile = tiles[index]
+        lastInteractionAt = Date()
+
+        switch tile.kind {
+        case .app:
+            guard let appURL = tile.url else { return false }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: config) { _, error in
+                if let error {
+                    DebugLog.write("drop.open error=\(error.localizedDescription)")
+                }
+            }
+            return true
+        case .folder, .trash:
+            guard let folder = tile.url else { return false }
+            for url in urls {
+                let dest = folder.appendingPathComponent(url.lastPathComponent)
+                try? FileManager.default.copyItem(at: url, to: dest)
+            }
+            return true
+        case .divider:
+            return false
+        }
+    }
+
+    private func applyBadge(to button: DockTileButton, label: String?) {
+        let badge = badgeView(on: button)
+        let text = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !text.isEmpty else {
+            badge.isHidden = true
+            badge.stringValue = ""
+            return
+        }
+
+        let display = text.count > 3 ? "…" : text
+        badge.stringValue = display
+        badge.isHidden = false
+        badge.sizeToFit()
+        let width = max(badge.bounds.width + 4, 12)
+        let height: CGFloat = 12
+        badge.frame = NSRect(
+            x: button.bounds.width - width - 1,
+            y: button.bounds.height - height - 1,
+            width: width,
+            height: height
+        )
+    }
+
+    private func badgeView(on button: DockTileButton) -> NSTextField {
+        if let existing = button.viewWithTag(Metrics.badgeTag) as? NSTextField {
+            return existing
+        }
+        let field = NSTextField(labelWithString: "")
+        field.tag = Metrics.badgeTag
+        field.isBezeled = false
+        field.isEditable = false
+        field.isSelectable = false
+        field.drawsBackground = true
+        field.backgroundColor = NSColor.systemRed
+        field.textColor = .white
+        field.font = .systemFont(ofSize: 8, weight: .bold)
+        field.alignment = .center
+        field.wantsLayer = true
+        field.layer?.cornerRadius = 6
+        field.layer?.masksToBounds = true
+        field.isHidden = true
+        button.addSubview(field)
+        return field
+    }
+
+    private func pollBadges() {
+        guard isStarted, Settings.enabled else { return }
+        let nextFingerprint = DockBadgeStore.badgesByBundleID()
+            .map { "\($0.key):\($0.value)" }
+            .sorted()
+            .joined(separator: "|")
+        guard nextFingerprint != lastBadgeFingerprint else { return }
+        lastBadgeFingerprint = nextFingerprint
+        scheduleRefresh(forceRebuild: false, debounce: 0.05)
+    }
+
+    @objc private func tileClicked(_ sender: DockTileButton) {
         lastInteractionAt = Date()
         let index = sender.tag
         guard index >= 0, index < tiles.count else {
@@ -294,8 +430,178 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
         let tile = tiles[index]
         DebugLog.write("tileClicked index=\(index) bundle=\(tile.bundleID ?? tile.url?.lastPathComponent ?? "?")")
+        if tile.kind == .app, !tile.isRunning, let key = launchingKey(for: tile) {
+            launchingKeys.insert(key)
+            startBounce()
+        }
         AppSwitcher.open(tile)
         scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    @objc private func tileLongPressed(_ gesture: NSPressGestureRecognizer) {
+        guard gesture.state == .began,
+              let button = gesture.view as? DockTileButton
+        else { return }
+        lastInteractionAt = Date()
+        let index = button.tag
+        guard index >= 0, index < tiles.count else { return }
+        let tile = tiles[index]
+        guard tile.kind == .app || tile.kind == .folder || tile.kind == .trash else { return }
+        showContextMenu(for: tile, relativeTo: button)
+    }
+
+    private func showContextMenu(for tile: DockTile, relativeTo button: DockTileButton) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        switch tile.kind {
+        case .app:
+            let windows = DockAppMenu.windows(for: tile)
+            if windows.isEmpty {
+                let openItem = menu.addItem(withTitle: tile.isRunning ? "显示" : "打开", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
+                openItem.representedObject = tile
+                openItem.target = self
+            } else {
+                let showAll = menu.addItem(withTitle: "显示全部窗口", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
+                showAll.representedObject = tile
+                showAll.target = self
+                menu.addItem(.separator())
+                for window in windows.prefix(12) {
+                    let title = window.isMinimized ? "\(window.title)（最小化）" : window.title
+                    let item = menu.addItem(withTitle: title, action: #selector(menuShowWindow(_:)), keyEquivalent: "")
+                    item.representedObject = WindowMenuPayload(tile: tile, windowID: window.windowID)
+                    item.target = self
+                }
+            }
+            menu.addItem(.separator())
+            if tile.isRunning {
+                let hide = menu.addItem(withTitle: "隐藏", action: #selector(menuHideApp(_:)), keyEquivalent: "")
+                hide.representedObject = tile
+                hide.target = self
+                let quit = menu.addItem(withTitle: "退出", action: #selector(menuQuitApp(_:)), keyEquivalent: "")
+                quit.representedObject = tile
+                quit.target = self
+            }
+            if !tile.isTemporary, tile.url != nil {
+                menu.addItem(.separator())
+                let left = menu.addItem(withTitle: "在 Dock 中前移", action: #selector(menuMoveLeft(_:)), keyEquivalent: "")
+                left.representedObject = tile
+                left.target = self
+                let right = menu.addItem(withTitle: "在 Dock 中后移", action: #selector(menuMoveRight(_:)), keyEquivalent: "")
+                right.representedObject = tile
+                right.target = self
+            }
+        case .folder, .trash:
+            let open = menu.addItem(withTitle: "打开", action: #selector(menuOpenApp(_:)), keyEquivalent: "")
+            open.representedObject = tile
+            open.target = self
+            if tile.kind == .folder, let url = tile.url {
+                let finder = menu.addItem(withTitle: "在 Finder 中显示", action: #selector(menuRevealInFinder(_:)), keyEquivalent: "")
+                finder.representedObject = url
+                finder.target = self
+            }
+        case .divider:
+            break
+        }
+
+        activeMenuButton = button
+        let point = NSPoint(x: button.bounds.midX, y: button.bounds.maxY + 4)
+        menu.popUp(positioning: nil, at: point, in: button)
+    }
+
+    private final class WindowMenuPayload: NSObject {
+        let tile: DockTile
+        let windowID: CGWindowID
+        init(tile: DockTile, windowID: CGWindowID) {
+            self.tile = tile
+            self.windowID = windowID
+        }
+    }
+
+    @objc private func menuOpenApp(_ sender: NSMenuItem) {
+        guard let tile = sender.representedObject as? DockTile else { return }
+        if tile.kind == .app, !tile.isRunning, let key = launchingKey(for: tile) {
+            launchingKeys.insert(key)
+            startBounce()
+        }
+        AppSwitcher.open(tile)
+        scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    @objc private func menuShowWindow(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? WindowMenuPayload else { return }
+        _ = DockAppMenu.showWindow(tile: payload.tile, windowID: payload.windowID)
+        scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    @objc private func menuHideApp(_ sender: NSMenuItem) {
+        guard let tile = sender.representedObject as? DockTile else { return }
+        _ = DockAppMenu.hide(tile: tile)
+        scheduleRefresh(forceRebuild: false, debounce: 0.2)
+    }
+
+    @objc private func menuQuitApp(_ sender: NSMenuItem) {
+        guard let tile = sender.representedObject as? DockTile else { return }
+        _ = DockAppMenu.quit(tile: tile)
+        scheduleRefresh(forceRebuild: false, debounce: 0.3)
+    }
+
+    @objc private func menuRevealInFinder(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    @objc private func menuMoveLeft(_ sender: NSMenuItem) {
+        guard let tile = sender.representedObject as? DockTile else { return }
+        movePinned(tile, direction: -1)
+    }
+
+    @objc private func menuMoveRight(_ sender: NSMenuItem) {
+        guard let tile = sender.representedObject as? DockTile else { return }
+        movePinned(tile, direction: 1)
+    }
+
+    private func movePinned(_ tile: DockTile, direction: Int) {
+        guard let url = tile.url else { return }
+        let pinned = tiles.filter { $0.kind == .app && !$0.isTemporary && $0.url != nil }
+        guard let index = pinned.firstIndex(where: { $0.url == url }) else { return }
+        let targetIndex = index + direction
+        guard pinned.indices.contains(targetIndex), let targetURL = pinned[targetIndex].url else { return }
+        _ = DockOrderStore.movePinnedApp(from: url, to: targetURL)
+        scheduleRefresh(forceRebuild: true, debounce: 0.5)
+    }
+
+    private func launchingKey(for tile: DockTile) -> String? {
+        tile.bundleID ?? tile.url?.path
+    }
+
+    private func startBounce() {
+        guard bounceTimer == nil else { return }
+        bouncePhase = 0
+        bounceTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.bouncePhase += 1
+            if self.launchingKeys.isEmpty {
+                self.stopBounceIfIdle()
+                return
+            }
+            // 超时 12s 清掉卡死的 launching 状态
+            if self.bouncePhase > 150 {
+                self.launchingKeys.removeAll()
+                self.stopBounceIfIdle()
+                return
+            }
+            self.applyAppearances()
+            self.scheduleRefresh(forceRebuild: false, debounce: 0.2)
+        }
+    }
+
+    private func stopBounceIfIdle() {
+        guard launchingKeys.isEmpty else { return }
+        bounceTimer?.invalidate()
+        bounceTimer = nil
+        bouncePhase = 0
+        applyAppearances()
     }
 
     private func startObserving() {

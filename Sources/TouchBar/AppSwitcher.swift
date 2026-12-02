@@ -20,7 +20,21 @@ enum AppSwitcher {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
             return NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
 
+        case .folder:
+            guard let url = tile.url else { return false }
+            return NSWorkspace.shared.open(url)
+
         case .app:
+            // 对齐系统 Dock：再点当前前台 App → 隐藏
+            if tile.isFrontmost, let bundleID = tile.bundleID, !bundleID.isEmpty {
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .filter { $0.activationPolicy == .regular }
+                if let app = running.first, app.isActive {
+                    let ok = app.hide()
+                    DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
+                    return ok
+                }
+            }
             if let bundleID = tile.bundleID, !bundleID.isEmpty {
                 return launch(bundleIdentifier: bundleID, fallbackURL: tile.url)
             }
@@ -32,6 +46,37 @@ enum AppSwitcher {
         case .divider:
             return false
         }
+    }
+
+    /// 供长按「显示窗口」强制前置，不走「再点隐藏」。
+    @discardableResult
+    static func reveal(bundleIdentifier: String, fallbackURL: URL?, windowID: CGWindowID?) -> Bool {
+        ensurePermissions()
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .filter { $0.activationPolicy == .regular }
+        guard let app = running.first else {
+            return launch(bundleIdentifier: bundleIdentifier, fallbackURL: fallbackURL)
+        }
+        _ = app.unhide()
+        let pid = app.processIdentifier
+        clickLock.lock()
+        clickSerial += 1
+        let serial = clickSerial
+        clickLock.unlock()
+        queue.async {
+            if let windowID, windowID != 0 {
+                let spaces = SkyLightBridge.spaces(of: windowID)
+                if let target = spaces.first {
+                    _ = SkyLightBridge.switchToSpace(target)
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                _ = SkyLightBridge.makeFront(pid: pid, window: windowID)
+                _ = deminimizeWindows(pid: pid, bundleID: bundleIdentifier, bringFront: false)
+            } else {
+                _ = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
+            }
+        }
+        return true
     }
 
     @discardableResult

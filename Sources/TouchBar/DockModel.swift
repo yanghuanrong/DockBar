@@ -5,6 +5,7 @@ struct DockTile: Equatable {
         case app
         case divider
         case trash
+        case folder
     }
 
     let kind: Kind
@@ -13,6 +14,8 @@ struct DockTile: Equatable {
     var isRunning = false
     var isFrontmost = false
     var isTemporary = false
+    var badgeLabel: String? = nil
+    var isLaunching = false
 
     static let divider = DockTile(kind: .divider, url: nil, bundleID: nil)
 
@@ -21,6 +24,19 @@ struct DockTile: Equatable {
         url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash", isDirectory: true),
         bundleID: nil
     )
+
+    var displayName: String {
+        switch kind {
+        case .trash: return "废纸篓"
+        case .folder: return url?.lastPathComponent ?? "文件夹"
+        case .divider: return "分隔线"
+        case .app:
+            if let url {
+                return FileManager.default.displayName(atPath: url.path)
+            }
+            return bundleID ?? "App"
+        }
+    }
 
     func isSameSlot(as other: DockTile) -> Bool {
         kind == other.kind && url == other.url && bundleID == other.bundleID
@@ -121,8 +137,25 @@ enum DockModel {
             tiles.append(contentsOf: temporaryTiles)
         }
 
+        let folders = pinnedFolders()
+        if showPinned, !folders.isEmpty {
+            tiles.append(.divider)
+            tiles.append(contentsOf: folders)
+        }
+
         if showTrash {
             tiles.append(contentsOf: [.divider, .trash])
+        }
+
+        let badges = DockBadgeStore.badgesByBundleID()
+        if !badges.isEmpty {
+            for index in tiles.indices {
+                guard tiles[index].kind == .app,
+                      let bundleID = tiles[index].bundleID,
+                      let label = badges[bundleID]
+                else { continue }
+                tiles[index].badgeLabel = label
+            }
         }
 
         return tiles
@@ -140,18 +173,39 @@ enum DockModel {
     }
 
     private static func pinnedApps() -> [(url: URL, bundleID: String?)] {
-        let domain = "com.apple.dock" as CFString
-        CFPreferencesAppSynchronize(domain)
-        guard let entries = CFPreferencesCopyAppValue("persistent-apps" as CFString, domain) as? [[String: Any]] else {
-            return []
-        }
-        return entries.compactMap { entry in
+        dockEntries(key: "persistent-apps").compactMap { entry in
             guard let tile = entry["tile-data"] as? [String: Any],
-                  let file = tile["file-data"] as? [String: Any],
-                  let raw = file["_CFURLString"] as? String else { return nil }
-            let url = raw.hasPrefix("file://") ? URL(string: raw) : URL(fileURLWithPath: raw)
-            guard let url, FileManager.default.fileExists(atPath: url.path) else { return nil }
+                  let url = fileURL(from: tile),
+                  FileManager.default.fileExists(atPath: url.path) else { return nil }
             return (url, tile["bundle-identifier"] as? String)
         }
+    }
+
+    private static func pinnedFolders() -> [DockTile] {
+        dockEntries(key: "persistent-others").compactMap { entry in
+            let type = entry["tile-type"] as? String
+            guard type == "directory-tile" || type == nil,
+                  let tile = entry["tile-data"] as? [String: Any],
+                  let url = fileURL(from: tile)
+            else { return nil }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue else {
+                return nil
+            }
+            return DockTile(kind: .folder, url: url, bundleID: nil)
+        }
+    }
+
+    private static func dockEntries(key: String) -> [[String: Any]] {
+        let domain = "com.apple.dock" as CFString
+        CFPreferencesAppSynchronize(domain)
+        return CFPreferencesCopyAppValue(key as CFString, domain) as? [[String: Any]] ?? []
+    }
+
+    private static func fileURL(from tileData: [String: Any]) -> URL? {
+        guard let file = tileData["file-data"] as? [String: Any],
+              let raw = file["_CFURLString"] as? String
+        else { return nil }
+        return raw.hasPrefix("file://") ? URL(string: raw) : URL(fileURLWithPath: raw)
     }
 }
