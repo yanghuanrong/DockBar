@@ -154,28 +154,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DebugLog.write("permissions ax=\(status.ax) automation=\(status.automation) detail=\(status.detail)")
 
         let sky = SkyLightBridge.isAvailable
-        if status.automation && sky {
+        if status.automation && sky && status.ax {
             showAlert(
                 title: "权限状态",
                 message: """
-                自动化(System Events): \(status.automation ? "已开启" : "未开启")
-                跨桌面接口(SkyLight): \(sky ? "可用" : "不可用")
-                辅助功能: \(status.ax ? "已开启" : "未开启")（可选，有则更稳）
+                自动化(System Events): 已开启
+                跨桌面接口(SkyLight): 可用
+                辅助功能: 已开启
 
-                可以切换 App；跨桌面切屏走 SkyLight，不强制辅助功能。
+                可以切换 App，也能从托盘恢复最小化窗口。
                 """
             )
         } else {
             showAlert(
-                title: "还需要自动化权限",
+                title: "权限不完整",
                 message: """
                 自动化: \(status.automation ? "已开启" : "未开启")
                 跨桌面接口: \(sky ? "可用" : "不可用")
+                辅助功能: \(status.ax ? "已开启" : "未开启") ← 恢复最小化窗口必需
 
-                请到 系统设置 → 隐私与安全性 → 自动化
-                勾选 TouchBar →「系统事件」。
+                请到 系统设置 → 隐私与安全性：
+                1. 自动化：勾选 TouchBar →「系统事件」
+                2. 辅助功能：勾选 /Applications/TouchBar.app
 
-                辅助功能可开可不开；每次重装后若列表里有多个 TouchBar，只保留 /Applications/TouchBar.app。
+                重装或重新签名后若列表有多个 TouchBar，删掉旧项再勾选一次。
                 """
             )
             openPrivacySettings()
