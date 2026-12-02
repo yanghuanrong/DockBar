@@ -1,7 +1,14 @@
 #!/bin/bash
 # 编译并打包成 build/DockBar.app
+#   ./scripts/build.sh       # 只打 .app
+#   ./scripts/build.sh dmg   # 额外打 build/DockBar-<version>.dmg
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+MAKE_DMG=false
+if [[ "${1:-}" == "dmg" ]]; then
+    MAKE_DMG=true
+fi
 
 APP_NAME="DockBar"
 APP="build/$APP_NAME.app"
@@ -43,4 +50,18 @@ esac
 
 echo "Signed with: $SIGN_IDENTITY"
 echo "Built $APP"
+
+if [[ "$MAKE_DMG" == true ]]; then
+    VERSION="$(sed -n '1p' VERSION)"
+    DMG="build/${APP_NAME}-${VERSION}.dmg"
+    STAGING="build/dmg-staging"
+    rm -rf "$STAGING" "$DMG"
+    mkdir -p "$STAGING"
+    cp -R "$APP" "$STAGING/"
+    ln -s /Applications "$STAGING/Applications"
+    hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -format UDZO "$DMG" -ov >/dev/null
+    rm -rf "$STAGING"
+    echo "DMG: $DMG"
+fi
+
 echo "Run: open $APP"
