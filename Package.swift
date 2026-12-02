@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "TouchBar",
+    name: "DockBar",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "TouchBar",
-            path: "Sources/TouchBar"
+            name: "DockBar",
+            path: "Sources/DockBar"
         )
     ]
 )

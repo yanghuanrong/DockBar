@@ -1,15 +1,15 @@
 #!/bin/bash
-# 验证：通知打开设置面板后，进程中存在标题为「TouchBar 设置」的窗口。
+# 验证：通知打开设置面板后，进程中存在标题为「DockBar 设置」的窗口。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LOG="build/touchbar-debug.log"
-APP="/Applications/TouchBar.app"
+LOG="build/dockbar-debug.log"
+APP="/Applications/DockBar.app"
 
 ./scripts/build.sh
-pkill -x TouchBar 2>/dev/null || true
+pkill -x DockBar 2>/dev/null || true
 rm -rf "$APP"
-cp -R build/TouchBar.app "$APP"
+cp -R build/DockBar.app "$APP"
 : > "$LOG"
 open "$APP"
 sleep 2
@@ -17,7 +17,7 @@ sleep 2
 /usr/bin/swift -e '
 import Foundation
 DistributedNotificationCenter.default().postNotificationName(
-  Notification.Name("com.yanghuanrong.touchbar.debug.show-settings"),
+  Notification.Name("com.yanghuanrong.dockbar.debug.show-settings"),
   object: nil,
   userInfo: nil,
   deliverImmediately: true
@@ -37,7 +37,7 @@ if ! echo "$VISIBLE" | grep -q "settingsPanel.visible=true"; then
   echo "FAIL: 设置窗口未显示"
   exit 1
 fi
-if ! echo "$VISIBLE" | grep -q "title=TouchBar 设置"; then
+if ! echo "$VISIBLE" | grep -q "title=DockBar 设置"; then
   echo "FAIL: 设置窗口标题不对"
   exit 1
 fi

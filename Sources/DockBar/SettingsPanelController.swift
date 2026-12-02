@@ -51,14 +51,14 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             backing: .buffered,
             defer: false
         )
-        win.title = "TouchBar 设置"
+        win.title = "DockBar 设置"
         win.isReleasedWhenClosed = false
         win.delegate = self
 
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
         win.contentView = root
 
-        let title = NSTextField(labelWithString: "TouchBar")
+        let title = NSTextField(labelWithString: "DockBar")
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         title.translatesAutoresizingMaskIntoConstraints = false
 
@@ -112,7 +112,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         permissionsButton.bezelStyle = .rounded
         permissionsButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let quitButton = NSButton(title: "退出 TouchBar", target: self, action: #selector(quitApp))
+        let quitButton = NSButton(title: "退出 DockBar", target: self, action: #selector(quitApp))
         quitButton.bezelStyle = .rounded
         quitButton.translatesAutoresizingMaskIntoConstraints = false
 
@@ -439,8 +439,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             辅助功能: \(status.ax ? "已开启" : "未开启") ← 恢复最小化窗口必需
 
             请到 系统设置 → 隐私与安全性：
-            1. 自动化：勾选 TouchBar →「系统事件」
-            2. 辅助功能：勾选 /Applications/TouchBar.app
+            1. 自动化：勾选 DockBar →「系统事件」
+            2. 辅助功能：勾选 /Applications/DockBar.app
 
             注意：开发期每次重新 codesign 后，辅助功能可能要重新勾选一次。
             """

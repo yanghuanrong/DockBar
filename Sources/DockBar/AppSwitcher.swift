@@ -6,7 +6,7 @@ import ApplicationServices
 /// 2. SkyLight `makeFront` 聚焦窗口
 /// 3. System Events / AppleScript 兜底
 enum AppSwitcher {
-    private static let queue = DispatchQueue(label: "com.yanghuanrong.touchbar.switcher", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "com.yanghuanrong.dockbar.switcher", qos: .userInitiated)
     private static var clickSerial = 0
     private static let clickLock = NSLock()
 
@@ -438,8 +438,8 @@ enum AppSwitcher {
             恢复最小化窗口需要「辅助功能」。
 
             请到 系统设置 → 隐私与安全性 → 辅助功能
-            勾选 /Applications/TouchBar.app。
-            若列表有多个 TouchBar，删掉旧项后重新勾选一次。
+            勾选 /Applications/DockBar.app。
+            若列表有多个 DockBar，删掉旧项后重新勾选一次。
             """
             alert.alertStyle = .warning
             alert.addButton(withTitle: "打开设置")

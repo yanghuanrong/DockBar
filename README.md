@@ -1,2 +1,3 @@
-# TouchBar
-Touch Bar Dock for M2 MacBook
+# DockBar
+
+Touch Bar Dock for M2 MacBook.

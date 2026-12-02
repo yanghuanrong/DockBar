@@ -1,5 +1,5 @@
 ---
-description: TouchBar 仓库禁止直推默认分支，必须走 PR + CI
+description: DockBar 仓库禁止直推默认分支，必须走 PR + CI
 alwaysApply: true
 ---
 

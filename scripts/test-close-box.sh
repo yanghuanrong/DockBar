@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LOG="build/touchbar-debug.log"
-APP="/Applications/TouchBar.app"
+LOG="build/dockbar-debug.log"
+APP="/Applications/DockBar.app"
 MARKER_BEGIN="debugSimulateFnCycle begin"
 MARKER_DONE="debugSimulateFnCycle done"
 
@@ -24,20 +24,20 @@ RunLoop.main.run(until: Date().addingTimeInterval(0.15))
 
 echo "== build & install =="
 ./scripts/build.sh
-pkill -x TouchBar 2>/dev/null || true
+pkill -x DockBar 2>/dev/null || true
 rm -rf "$APP"
-cp -R build/TouchBar.app "$APP"
+cp -R build/DockBar.app "$APP"
 : > "$LOG"
 open "$APP"
 sleep 2
 
-if ! pgrep -x TouchBar >/dev/null; then
-  echo "FAIL: TouchBar 未启动"
+if ! pgrep -x DockBar >/dev/null; then
+  echo "FAIL: DockBar 未启动"
   exit 1
 fi
 
 echo "== simulate Fn dismiss/represent =="
-post_note "com.yanghuanrong.touchbar.debug.simulate-fn-cycle"
+post_note "com.yanghuanrong.dockbar.debug.simulate-fn-cycle"
 
 # 等异步探针写完日志
 for _ in $(seq 1 40); do
@@ -98,13 +98,13 @@ if [[ -d "$CURSOR_BIN" ]]; then
   echo "== live switch Cursor -> Finder =="
   osascript -e 'tell application "Finder" to activate' || true
   sleep 0.8
-  post_note "com.yanghuanrong.touchbar.debug.probe-close"
+  post_note "com.yanghuanrong.dockbar.debug.probe-close"
   sleep 0.4
   osascript -e 'tell application "Cursor" to activate' || true
   sleep 1.2
   osascript -e 'tell application "Finder" to activate' || true
   sleep 1.2
-  post_note "com.yanghuanrong.touchbar.debug.probe-close"
+  post_note "com.yanghuanrong.dockbar.debug.probe-close"
   sleep 0.5
   LIVE=$(grep "CLOSE_PROBE tag=manual-probe" "$LOG" | tail -1 || true)
   echo "live-probe: $LIVE"

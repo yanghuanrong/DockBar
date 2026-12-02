@@ -3,16 +3,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LOG="build/touchbar-debug.log"
-APP="/Applications/TouchBar.app"
+LOG="build/dockbar-debug.log"
+APP="/Applications/DockBar.app"
 
 ./scripts/build.sh
-pkill -x TouchBar 2>/dev/null || true
+pkill -x DockBar 2>/dev/null || true
 rm -rf "$APP"
-cp -R build/TouchBar.app "$APP"
+cp -R build/DockBar.app "$APP"
 
-defaults write com.yanghuanrong.touchbar showQuotaWidgets -bool true
-defaults write com.yanghuanrong.touchbar quotaWidgetWidth -int 220
+defaults write com.yanghuanrong.dockbar showQuotaWidgets -bool true
+defaults write com.yanghuanrong.dockbar quotaWidgetWidth -int 220
 : > "$LOG"
 open "$APP"
 sleep 2
@@ -30,7 +30,7 @@ done
 /usr/bin/swift -e '
 import Foundation
 DistributedNotificationCenter.default().postNotificationName(
-  Notification.Name("com.yanghuanrong.touchbar.debug.probe-widgets"),
+  Notification.Name("com.yanghuanrong.dockbar.debug.probe-widgets"),
   object: nil,
   userInfo: nil,
   deliverImmediately: true

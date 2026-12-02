@@ -24,11 +24,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     /// 避免 reconcileWidth → present → 再 reconcile 的反馈环
     private var suppressWidthReconcile = false
 
-    private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.tray")
-    private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.dock")
-    private let actionsID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.actions")
+    private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.tray")
+    private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.dock")
+    private let actionsID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.actions")
     /// 占住 Escape 槽，避免系统 modal 画默认关闭钮 x（零尺寸，不占视觉空间）。
-    private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.esc.spacer")
+    private let escSpacerID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.esc.spacer")
 
     private lazy var trayItem: NSCustomTouchBarItem = {
         let item = NSCustomTouchBarItem(identifier: trayID)

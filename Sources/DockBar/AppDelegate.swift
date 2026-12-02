@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppSwitcher.ensurePermissions()
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.switch"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.switch"),
             object: nil,
             queue: .main
         ) { note in
@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.probe-close"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.probe-close"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.simulate-fn-cycle"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.simulate-fn-cycle"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -57,7 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.show-settings"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.show-settings"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -65,7 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.long-press"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.long-press"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -73,7 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.probe-widgets"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.probe-widgets"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -81,7 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.yanghuanrong.touchbar.debug.probe-dock"),
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.probe-dock"),
             object: nil,
             queue: .main
         ) { [weak self] _ in
@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = item.button {
             button.image = NSImage(
                 systemSymbolName: "rectangle.bottomthird.inset.filled",
-                accessibilityDescription: "TouchBar"
+                accessibilityDescription: "DockBar"
             )
             button.image?.isTemplate = true
             button.target = self
@@ -129,13 +129,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func ensureSingleInstance() -> Bool {
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.yanghuanrong.touchbar"
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.yanghuanrong.dockbar"
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         if let other = running.first {
             other.activate(options: [.activateIgnoringOtherApps])
             DistributedNotificationCenter.default().postNotificationName(
-                Notification.Name("com.yanghuanrong.touchbar.debug.show-settings"),
+                Notification.Name("com.yanghuanrong.dockbar.debug.show-settings"),
                 object: nil,
                 userInfo: nil,
                 deliverImmediately: true

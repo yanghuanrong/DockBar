@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>TouchBar</string>
+	<string>DockBar</string>
 	<key>CFBundleExecutable</key>
-	<string>TouchBar</string>
+	<string>DockBar</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.yanghuanrong.touchbar</string>
+	<string>com.yanghuanrong.dockbar</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>TouchBar</string>
+	<string>DockBar</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -25,7 +25,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>TouchBar 需要控制「系统事件」才能从 Touch Bar 切换应用程序。</string>
+	<string>DockBar 需要控制「系统事件」才能从 Touch Bar 切换应用程序。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

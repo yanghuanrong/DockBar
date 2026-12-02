@@ -37,11 +37,28 @@ enum Settings {
             SettingsKey.maxVisibleApps: 10,
             SettingsKey.showQuotaWidgets: true
         ])
+        migrateFromLegacyTouchBarDefaultsIfNeeded()
         // 撤销此前为排黑屏而强制关掉控制条的一次性标记，恢复默认显示
         if defaults.bool(forKey: "didResetControlStripForVisibility") {
             defaults.set(true, forKey: SettingsKey.showControlStrip)
             defaults.removeObject(forKey: "didResetControlStripForVisibility")
         }
+    }
+
+    /// 从旧应用 com.yanghuanrong.touchbar 拷贝偏好，避免改名后设置全丢。
+    private static func migrateFromLegacyTouchBarDefaultsIfNeeded() {
+        let flag = "didMigrateFromTouchBarApp"
+        guard !defaults.bool(forKey: flag) else { return }
+        defer { defaults.set(true, forKey: flag) }
+        guard let legacy = defaults.persistentDomain(forName: "com.yanghuanrong.touchbar"), !legacy.isEmpty else {
+            return
+        }
+        for (key, value) in legacy {
+            if defaults.object(forKey: key) == nil {
+                defaults.set(value, forKey: key)
+            }
+        }
+        DebugLog.write("Settings.migratedFromTouchBar keys=\(legacy.count)")
     }
 
     static var enabled: Bool {

@@ -3,26 +3,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LOG="build/touchbar-debug.log"
-APP="/Applications/TouchBar.app"
+LOG="build/dockbar-debug.log"
+APP="/Applications/DockBar.app"
 
 echo "== build & install =="
 ./scripts/build.sh
-pkill -x TouchBar 2>/dev/null || true
+pkill -x DockBar 2>/dev/null || true
 rm -rf "$APP"
-cp -R build/TouchBar.app "$APP"
+cp -R build/DockBar.app "$APP"
 
-defaults write com.yanghuanrong.touchbar showControlStrip -bool true
-defaults write com.yanghuanrong.touchbar showQuotaWidgets -bool true
-defaults write com.yanghuanrong.touchbar quotaWidgetWidth -int 220
-defaults write com.yanghuanrong.touchbar dockIconSpacing -int 2
-defaults delete com.yanghuanrong.touchbar dockViewportWidth 2>/dev/null || true
+defaults write com.yanghuanrong.dockbar showControlStrip -bool true
+defaults write com.yanghuanrong.dockbar showQuotaWidgets -bool true
+defaults write com.yanghuanrong.dockbar quotaWidgetWidth -int 220
+defaults write com.yanghuanrong.dockbar dockIconSpacing -int 2
+defaults delete com.yanghuanrong.dockbar dockViewportWidth 2>/dev/null || true
 : > "$LOG"
 open "$APP"
 sleep 2.5
 
-if ! pgrep -x TouchBar >/dev/null; then
-  echo "FAIL: TouchBar 未启动"
+if ! pgrep -x DockBar >/dev/null; then
+  echo "FAIL: DockBar 未启动"
   exit 1
 fi
 

@@ -3,7 +3,7 @@ import AppKit
 /// Magpie 风格额度板：平台色同心环（5h / 7d / Wk…）+ 平台名，固定窄轨内滑，不挤 Dock。
 final class QuotaBoardWidget: NSObject, TouchBarWidget {
     private let store: MagpieQuotaStore
-    private let itemID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.widget.quotas")
+    private let itemID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.widget.quotas")
     private var timer: Timer?
     private var entries: [MagpieQuotaEntry] = []
 

@@ -29,7 +29,7 @@ struct MagpieQuotaEntry: Equatable {
 final class MagpieQuotaStore {
     static let shared = MagpieQuotaStore()
 
-    private let queue = DispatchQueue(label: "com.yanghuanrong.touchbar.magpie-quota")
+    private let queue = DispatchQueue(label: "com.yanghuanrong.dockbar.magpie-quota")
     private var cached: [MagpieQuotaEntry] = []
     private var lastFetchAt = Date.distantPast
 
