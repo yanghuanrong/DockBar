@@ -41,6 +41,18 @@ if ! echo "$VISIBLE" | grep -q "title=TouchBar 设置"; then
   echo "FAIL: 设置窗口标题不对"
   exit 1
 fi
+if ! echo "$VISIBLE" | grep -qE 'widget=[0-9]+'; then
+  echo "FAIL: 设置日志缺少 widget 宽度"
+  exit 1
+fi
+if ! echo "$VISIBLE" | grep -qE 'dock=[0-9]+'; then
+  echo "FAIL: 设置日志缺少 dock 宽度"
+  exit 1
+fi
+if ! echo "$VISIBLE" | grep -qE 'spacing=[0-9]+'; then
+  echo "FAIL: 设置日志缺少 spacing"
+  exit 1
+fi
 
-echo "PASS: settings panel visible"
+echo "PASS: settings panel visible with layout widths"
 exit 0

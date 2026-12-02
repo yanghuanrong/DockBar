@@ -4,9 +4,7 @@ import AppKit
 /// 点击用 NSButton（Touch Bar 触摸最稳）；激活对齐 Pock 的 launch/activate。
 final class DockBarController: NSObject, NSTouchBarDelegate {
     private enum Metrics {
-        static let tileWidth: CGFloat = 40
         static let dividerWidth: CGFloat = 10
-        static let iconSize: CGFloat = 24
         static let barHeight: CGFloat = 30
         static let maxWidth: CGFloat = 1000
         static let keepAliveInterval: TimeInterval = 8.0
@@ -14,10 +12,17 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         static let badgeTag = 91001
     }
 
+    private var tileWidth: CGFloat { CGFloat(Settings.dockTileWidth) }
+    private var iconSize: CGFloat { Settings.dockIconPointSize }
+    private var iconSpacing: CGFloat { CGFloat(Settings.dockIconSpacing) }
+
     private enum Mode {
         case dock
         case actions
     }
+
+    /// 避免 reconcileWidth → present → 再 reconcile 的反馈环
+    private var suppressWidthReconcile = false
 
     private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.tray")
     private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.touchbar.dock")
@@ -50,6 +55,17 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private let stackView = NSStackView()
     /// 固定视口宽度，防止系统把 Dock item 拉满整条导致无法滚动。
     private let dockViewport = FixedWidthTouchBarView()
+    /// 必须缓存 item：每次 makeItem 新建会把同一 view 挪到新 container，旧 container 变 0×0+hidden，图标全没。
+    private lazy var dockItem: NSCustomTouchBarItem = {
+        let item = NSCustomTouchBarItem(identifier: dockID)
+        item.view = dockViewport
+        return item
+    }()
+    private lazy var actionsItem: NSCustomTouchBarItem = {
+        let item = NSCustomTouchBarItem(identifier: actionsID)
+        item.view = actionsViewport
+        return item
+    }()
     private let actionsScrollView = NSScrollView()
     private let actionsStackView = NSStackView()
     private let actionsViewport = FixedWidthTouchBarView()
@@ -69,6 +85,16 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private var mode: Mode = .dock
     private var actionTile: DockTile?
     private var actionWindows: [DockAppMenu.WindowItem] = []
+    private lazy var widgetHost: WidgetHost = {
+        let host = WidgetHost(widgets: [
+            QuotaBoardWidget()
+        ])
+        host.onStripNeedsUpdate = { [weak self] in
+            guard let self, self.isStarted, Settings.enabled, self.mode == .dock else { return }
+            self.presentDock(forceDismiss: false)
+        }
+        return host
+    }()
 
     func start() {
         guard !isStarted else { return }
@@ -79,13 +105,14 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         configureScrollView()
         configureActionsScrollView()
         syncTrayItem()
+        widgetHost.start()
         startObserving()
         refresh(forceRebuild: true)
 
         if Settings.enabled {
             presentDock(forceDismiss: false)
             DebugLog.write(
-                "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) buttons=\(buttons.count) controlStrip=\(Settings.showControlStrip) frontFn=\(TouchBarSetup.frontmostForcesFunctionKeys)"
+                "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) buttons=\(buttons.count) controlStrip=\(Settings.showControlStrip) frontFn=\(TouchBarSetup.frontmostForcesFunctionKeys) widgets=\(widgetHost.debugSnapshot())"
             )
         }
 
@@ -108,6 +135,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         bounceTimer = nil
         refreshWorkItem?.cancel()
         stopObserving()
+        widgetHost.stop()
         dismiss()
         TouchBarBridge.removeTrayItem(trayItem)
         DebugLog.write("DockBarController.stop")
@@ -118,8 +146,33 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     func reloadFromSettings() {
+        widgetHost.reloadSettings()
         refresh(forceRebuild: true)
         if Settings.enabled { presentDock(forceDismiss: false) }
+    }
+
+    func reloadWidgets() {
+        widgetHost.reloadSettings()
+    }
+
+    /// 只改额度/Dock 宽度：更新 intrinsic，不 dismiss（避免拖动时黑屏）。
+    func applyWidthsFromSettings(present: Bool) {
+        widgetHost.applyLayout()
+        applyDockViewport(contentWidth: measuredDockContentWidth())
+        touchBar.defaultItemIdentifiers = dockIdentifiers()
+        if present, Settings.enabled {
+            presentNow(reason: "widths")
+        }
+    }
+
+    /// 只改图标间距：立刻改 stack spacing 并重算内容宽，无需等 tile 变化。
+    func applyIconSpacingFromSettings() {
+        stackView.spacing = iconSpacing
+        stackView.layoutSubtreeIfNeeded()
+        applyDockViewport(contentWidth: measuredDockContentWidth())
+        if Settings.enabled {
+            presentNow(reason: "spacing")
+        }
     }
 
     func debugSwitchToFinder() {
@@ -175,6 +228,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         )
     }
 
+    func debugProbeWidgets() {
+        let ids = (mode == .dock ? dockIdentifiers() : [actionsID]).map(\.rawValue)
+        DebugLog.write("debugWidgets mode=\(mode == .actions ? "actions" : "dock") ids=\(ids) host=\(widgetHost.debugSnapshot())")
+    }
+
     func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
         if identifier == escSpacerID {
             // 不能用零尺寸：系统会忽略 replacement，仍画默认 x
@@ -189,23 +247,25 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             item.view = button
             return item
         }
-        // 与已验证能显示的路径一致：每次新建 item，复用同一个 viewport
+        if let widgetItem = widgetHost.makeItem(for: identifier) {
+            return widgetItem
+        }
         if identifier == actionsID {
-            let item = NSCustomTouchBarItem(identifier: identifier)
-            item.view = actionsViewport
-            return item
+            return actionsItem
         }
         guard identifier == dockID else { return nil }
-        let item = NSCustomTouchBarItem(identifier: identifier)
-        item.view = dockViewport
-        return item
+        return dockItem
+    }
+
+    private func dockIdentifiers() -> [NSTouchBarItem.Identifier] {
+        widgetHost.leadingIdentifiers() + [dockID]
     }
 
     private func presentDock(forceDismiss: Bool) {
         mode = .dock
         actionTile = nil
         actionWindows = []
-        touchBar.defaultItemIdentifiers = [dockID]
+        touchBar.defaultItemIdentifiers = dockIdentifiers()
         if forceDismiss {
             TouchBarBridge.dismiss(touchBar)
         }
@@ -232,14 +292,56 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             DebugLog.write("presentNow skip-fn-keys reason=\(reason) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
             return
         }
+        // 系统 remount Touch Bar 时经常把 item.view.frame 清成 0，不恢复就只剩黑条、看不到 icon
+        restoreDockViewportFrames()
+        if mode == .actions {
+            restoreActionsViewportFrames()
+        }
         // 每次 present 前重新挂上，避免 dismiss/切 F 键后系统丢掉 Escape replacement
         touchBar.escapeKeyReplacementItemIdentifier = escSpacerID
         // 0 = 右侧保留系统 Control Strip（音量等）；1 = Dock 占满
         let placement: Int64 = Settings.showControlStrip ? 0 : 1
         TouchBarBridge.present(touchBar, trayIdentifier: trayID, placement: placement)
+        // present 后系统可能再次把 frame 清 0，立刻补回
+        restoreDockViewportFrames()
+        if mode == .actions {
+            restoreActionsViewportFrames()
+        }
         DebugLog.write(
             "presentNow reason=\(reason) placement=\(placement) esc=\(escSpacerID.rawValue) buttons=\(buttons.count) stackSubviews=\(stackView.arrangedSubviews.count) viewport=\(dockViewport.frame.size) scroll=\(scrollView.frame.size)"
         )
+        // present 后实测 App 区宽度，把 Dock 顶到 Control Strip / `<` 之前，消除黑边
+        guard !suppressWidthReconcile else {
+            suppressWidthReconcile = false
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.reconcileWidthToMeasuredAppRegion(reason: reason)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.reconcileWidthToMeasuredAppRegion(reason: "\(reason)-delayed")
+        }
+    }
+
+    private func reconcileWidthToMeasuredAppRegion(reason: String) {
+        TouchBarBridge.logFunctionRowGeometry(tag: reason)
+        guard let measured = TouchBarBridge.measureAppRegionWidth() else { return }
+        let before = Settings.touchBarContentWidth
+        Settings.updateMeasuredContentWidth(Int(measured.rounded()))
+        let after = Settings.touchBarContentWidth
+        let targetDock = CGFloat(Settings.dockViewportWidth)
+        // 仅当总宽或 Dock 视口偏差明显时才改，避免 keepalive 循环 present
+        if abs(after - before) < 2, abs(dockViewport.fixedWidth - targetDock) < 2 {
+            return
+        }
+        DebugLog.write(
+            "reconcileWidth reason=\(reason) measured=\(Int(measured)) before=\(before) after=\(after) dockView=\(Int(dockViewport.fixedWidth))->\(Int(targetDock))"
+        )
+        applyWidthsFromSettings(present: false)
+        guard Settings.enabled, mode == .dock else { return }
+        // intrinsic 变了需要再挂一次；跳过下一次 reconcile，防止反馈环
+        suppressWidthReconcile = true
+        presentNow(reason: "reconcile-width")
     }
 
     /// Control Strip 模式不注入托盘图标（会挤在音量旁）；占满模式才保留，方便关掉后点回 Dock。
@@ -253,6 +355,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     func reloadLayout() {
         syncTrayItem()
+        let contentWidth = max(stackView.fittingSize.width, tileWidth)
+        applyDockViewport(contentWidth: contentWidth)
+        // placement / tray 变化才需要 dismiss；纯宽度走 applyWidthsFromSettings
         if Settings.enabled {
             presentDock(forceDismiss: true)
         }
@@ -276,7 +381,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private func configureScrollView() {
         stackView.orientation = .horizontal
         stackView.alignment = .centerY
-        stackView.spacing = 2
+        stackView.spacing = iconSpacing
         stackView.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
 
         scrollView.documentView = stackView
@@ -292,6 +397,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
         dockViewport.fixedWidth = visibleViewportWidth()
         dockViewport.fixedHeight = Metrics.barHeight
+        dockViewport.onLayout = { [weak self] in
+            self?.syncDockScrollFrame()
+        }
         dockViewport.frame = NSRect(x: 0, y: 0, width: dockViewport.fixedWidth, height: Metrics.barHeight)
         scrollView.frame = dockViewport.bounds
         if scrollView.superview !== dockViewport {
@@ -301,34 +409,89 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         applyDockViewport(contentWidth: visibleViewportWidth())
     }
 
-    /// 可视宽度 ≈ N 个图标 + 间距 + 内边距（不截断列表，只限制视口）。
-    private func visibleViewportWidth() -> CGFloat {
-        let n = CGFloat(Settings.maxVisibleApps)
-        let spacing = stackView.spacing
-        let insets = stackView.edgeInsets.left + stackView.edgeInsets.right
-        return n * Metrics.tileWidth + max(0, n - 1) * spacing + insets
+    private func syncDockScrollFrame() {
+        guard dockViewport.bounds.width > 1, dockViewport.bounds.height > 1 else { return }
+        if scrollView.superview !== dockViewport {
+            dockViewport.addSubview(scrollView)
+        }
+        if scrollView.frame != dockViewport.bounds {
+            scrollView.frame = dockViewport.bounds
+        }
+        if stackView.frame.height != Metrics.barHeight || stackView.frame.width < tileWidth {
+            let width = max(stackView.frame.width, measuredDockContentWidth(), dockViewport.bounds.width)
+            stackView.setFrameSize(NSSize(width: width, height: Metrics.barHeight))
+            stackView.setFrameOrigin(.zero)
+        }
     }
 
-    private func applyDockViewport(contentWidth: CGFloat) {
-        let viewport = min(max(visibleViewportWidth(), Metrics.tileWidth), Metrics.maxWidth)
-        let docWidth = max(contentWidth, viewport)
+    /// Dock 可视宽度由设置直接给出（不再用「可见数量 × 图标宽」）。
+    private func visibleViewportWidth() -> CGFloat {
+        CGFloat(Settings.dockViewportWidth)
+    }
+
+    /// keepalive / app-activate 重挂前把 frame 从 0 拉回来（不重建 widget，避免打乱 Dock）。
+    private func restoreDockViewportFrames() {
+        if scrollView.superview !== dockViewport {
+            dockViewport.subviews.forEach { $0.removeFromSuperview() }
+            dockViewport.addSubview(scrollView)
+        }
+        if scrollView.documentView !== stackView {
+            scrollView.documentView = stackView
+        }
+        applyDockViewport(contentWidth: measuredDockContentWidth(), log: false)
+    }
+
+    private func restoreActionsViewportFrames() {
+        let viewport = visibleViewportWidth()
+        actionsViewport.fixedWidth = viewport
+        actionsViewport.fixedHeight = Metrics.barHeight
+        actionsViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
+        actionsViewport.invalidateIntrinsicContentSize()
+        actionsScrollView.frame = actionsViewport.bounds
+        let contentWidth = max(actionsStackView.fittingSize.width, viewport)
+        actionsStackView.setFrameSize(NSSize(width: contentWidth, height: Metrics.barHeight))
+        actionsStackView.setFrameOrigin(.zero)
+    }
+
+    /// 按子视图约束宽累加，避免 fittingSize 被视口「反向压缩」后越设越小。
+    private func measuredDockContentWidth() -> CGFloat {
+        stackView.layoutSubtreeIfNeeded()
+        let visible = stackView.arrangedSubviews.filter { !$0.isHidden }
+        let widths = visible.reduce(CGFloat(0)) { partial, view in
+            let w = max(view.fittingSize.width, view.bounds.width, tileWidth)
+            return partial + w
+        }
+        let spacing = CGFloat(max(0, visible.count - 1)) * stackView.spacing
+        let insets = stackView.edgeInsets.left + stackView.edgeInsets.right
+        let estimated = CGFloat(buttons.count) * tileWidth
+            + CGFloat(max(0, buttons.count - 1)) * stackView.spacing
+            + insets
+        return max(widths + spacing + insets, estimated, tileWidth)
+    }
+
+    private func applyDockViewport(contentWidth: CGFloat, log: Bool = true) {
+        let viewport = min(max(visibleViewportWidth(), tileWidth), Metrics.maxWidth)
+        let docWidth = max(contentWidth, measuredDockContentWidth(), viewport)
 
         dockViewport.fixedWidth = viewport
         dockViewport.fixedHeight = Metrics.barHeight
         dockViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
         dockViewport.invalidateIntrinsicContentSize()
         scrollView.frame = dockViewport.bounds
+        // documentView 必须从 (0,0) 起算；只改 size，避免 AL stack 被压扁后 icon 全没
         stackView.setFrameSize(NSSize(width: docWidth, height: Metrics.barHeight))
+        stackView.setFrameOrigin(.zero)
 
         let clip = scrollView.contentView
-        var origin = clip.bounds.origin
-        let maxX = max(0, docWidth - viewport)
-        origin.x = min(max(0, origin.x), maxX)
-        clip.scroll(to: origin)
+        clip.scroll(to: .zero)
         scrollView.reflectScrolledClipView(clip)
 
+        guard log else { return }
+        let sample = buttons.prefix(3).map { b in
+            "\(Int(b.frame.width))x\(Int(b.frame.height))/img=\(b.image != nil)"
+        }.joined(separator: ",")
         DebugLog.write(
-            "viewport n=\(Settings.maxVisibleApps) view=\(Int(viewport)) content=\(Int(docWidth)) scrollable=\(docWidth > viewport + 0.5) items=\(tiles.count) intrinsic=\(Int(dockViewport.intrinsicContentSize.width))"
+            "viewport spacing=\(Settings.dockIconSpacing) dock=\(Settings.dockViewportWidth) widget=\(Settings.quotaWidgetWidth) view=\(Int(viewport)) content=\(Int(docWidth)) scrollable=\(docWidth > viewport + 0.5) items=\(tiles.count) buttons=\(buttons.count) sample=[\(sample)] intrinsic=\(Int(dockViewport.intrinsicContentSize.width))"
         )
     }
 
@@ -491,15 +654,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         let sameSlots = next.count == tiles.count
             && zip(next, tiles).allSatisfy { $0.isSameSlot(as: $1) }
 
-        if sameSlots || (interacting && !forceRebuild) {
+        // forceRebuild 时必须走 rebuild（间距等设置变更），不能被 sameSlots 短路
+        if !forceRebuild, sameSlots || interacting {
             tiles = next
             applyAppearances()
-            return
-        }
-
-        if interacting {
-            tiles = next
-            scheduleRefresh(forceRebuild: true, debounce: 0.85)
+            if interacting, !sameSlots {
+                scheduleRefresh(forceRebuild: true, debounce: 0.85)
+            }
             return
         }
 
@@ -509,6 +670,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func rebuildButtons() {
+        stackView.spacing = iconSpacing
         stackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons.removeAll()
 
@@ -524,8 +686,30 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         stackView.layoutSubtreeIfNeeded()
-        let contentWidth = max(stackView.fittingSize.width, Metrics.tileWidth)
-        applyDockViewport(contentWidth: contentWidth)
+        applyDockViewport(contentWidth: measuredDockContentWidth())
+    }
+
+    func debugProbeDock() {
+        let sample = buttons.prefix(5).map { b in
+            "frame=\(Int(b.frame.width))x\(Int(b.frame.height)) img=\(b.image?.size ?? .zero) alpha=\(String(format: "%.2f", b.alphaValue)) hidden=\(b.isHidden)"
+        }.joined(separator: " | ")
+        var chain: [String] = []
+        var view: NSView? = dockViewport
+        var depth = 0
+        var containerHidden = false
+        while let current = view, depth < 8 {
+            let name = String(describing: type(of: current))
+            if name.contains("ItemContainer") { containerHidden = current.isHidden || current.frame.width < 1 }
+            chain.append(
+                "\(name) \(Int(current.frame.width))x\(Int(current.frame.height)) hidden=\(current.isHidden)"
+            )
+            view = current.superview
+            depth += 1
+        }
+        let inWindow = dockViewport.window != nil
+        DebugLog.write(
+            "debugDock inWindow=\(inWindow) visible=\(touchBar.isVisible) containerHidden=\(containerHidden) sum=\(Settings.quotaWidgetWidth + Settings.dockViewportWidth)/\(Settings.touchBarContentWidth) viewport=\(dockViewport.frame.size) buttons=\(buttons.count) sample=\(sample) chain=\(chain.joined(separator: " -> "))"
+        )
     }
 
     private func makeDivider() -> NSView {
@@ -541,11 +725,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func makeButton(tile: DockTile, index: Int) -> DockTileButton {
-        let button = DockTileButton(frame: NSRect(x: 0, y: 0, width: Metrics.tileWidth, height: Metrics.barHeight))
+        let width = tileWidth
+        let button = DockTileButton(frame: NSRect(x: 0, y: 0, width: width, height: Metrics.barHeight))
         button.tileIndex = index
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            button.widthAnchor.constraint(equalToConstant: Metrics.tileWidth),
+            button.widthAnchor.constraint(equalToConstant: width),
             button.heightAnchor.constraint(equalToConstant: Metrics.barHeight)
         ])
 
@@ -586,7 +771,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             }
         }
 
-        if let url = displayTile.url, let image = IconCache.image(for: url, pointSize: Metrics.iconSize) {
+        if let url = displayTile.url, let image = IconCache.image(for: url, pointSize: iconSize) {
             button.image = image
         } else if displayTile.kind == .folder {
             button.image = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: "Folder")
@@ -836,15 +1021,5 @@ private extension String {
     func truncated(to max: Int) -> String {
         guard count > max else { return self }
         return String(prefix(max - 1)) + "…"
-    }
-}
-
-/// 向 NSTouchBar 报告固定 intrinsic 宽度，避免 item 被拉满后无法横滑。
-private final class FixedWidthTouchBarView: NSView {
-    var fixedWidth: CGFloat = 200
-    var fixedHeight: CGFloat = 30
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: fixedWidth, height: fixedHeight)
     }
 }

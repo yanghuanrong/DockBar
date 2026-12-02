@@ -86,7 +86,7 @@ enum TouchBarBridge {
         }
     }
 
-    private static func functionRowRoots() -> [NSView] {
+    static func functionRowRoots() -> [NSView] {
         guard let rowClass = NSClassFromString("NSFunctionRow") as? NSObject.Type else { return [] }
         let selectors = ["_topLevelFunctionRowViews", "_topLevelViews"]
         for name in selectors {
@@ -98,6 +98,97 @@ enum TouchBarBridge {
             return array
         }
         return []
+    }
+
+    /// 估算 App 自定义区域可用宽度（含额度+Dock，止于右侧系统 `<` / Control Strip 之前）。
+    /// 必须用 NSTouchBarView 宽度，不能用 FunctionRow 根宽：根宽略大时 item 总和一超标，
+    /// 系统会把后面的 Dock `NSTouchBarItemContainerView` 直接 hidden + 0×0。
+    static func measureAppRegionWidth() -> CGFloat? {
+        let roots = functionRowRoots()
+        guard !roots.isEmpty else { return nil }
+
+        // 优先：找到系统 Control Strip 展开箭头 `<`，其左侧即 App 区右边界
+        for root in roots {
+            if let edge = controlStripLeadingEdge(in: root, root: root) {
+                let width = edge - 2
+                if width >= 500 { return width }
+            }
+        }
+
+        // 其次：真实 item 画布 NSTouchBarView（本机约 820，比 root 828 更准）
+        var touchBarViews: [CGFloat] = []
+        for root in roots {
+            collectTouchBarViewWidths(in: root, into: &touchBarViews)
+        }
+        if let best = touchBarViews.filter({ $0 >= 500 }).max() {
+            return best
+        }
+
+        // 最后：root 宽度略收一点，避免 220+608 顶破画布
+        if let rootWidth = roots.map(\.bounds.width).max(), rootWidth >= 500 {
+            return max(500, rootWidth - 12)
+        }
+        return nil
+    }
+
+    private static func collectTouchBarViewWidths(in view: NSView, into widths: inout [CGFloat]) {
+        let name = String(describing: type(of: view))
+        if name.contains("NSTouchBarView"), !name.contains("Item") {
+            widths.append(view.bounds.width)
+        }
+        for sub in view.subviews {
+            collectTouchBarViewWidths(in: sub, into: &widths)
+        }
+    }
+
+    /// 系统 Control Strip 左侧展开钮（`<`）在 root 坐标系中的 minX。
+    private static func controlStripLeadingEdge(in view: NSView, root: NSView) -> CGFloat? {
+        if let button = view as? NSButton, isControlStripChevron(button) {
+            let frame = button.convert(button.bounds, to: root)
+            return frame.minX
+        }
+        var found: CGFloat?
+        for sub in view.subviews {
+            if let edge = controlStripLeadingEdge(in: sub, root: root) {
+                if let current = found {
+                    found = min(current, edge)
+                } else {
+                    found = edge
+                }
+            }
+        }
+        return found
+    }
+
+    private static func isControlStripChevron(_ button: NSButton) -> Bool {
+        let title = button.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if title == "<" || title == "‹" || title == "«" { return true }
+        let imageName = button.image?.name()?.lowercased() ?? ""
+        if imageName.contains("chevron") && (imageName.contains("left") || imageName.contains("back")) {
+            return true
+        }
+        // 系统控制条展开控件常见 accessibility
+        let label = button.accessibilityLabel()?.lowercased() ?? ""
+        if label.contains("control strip") || label.contains("控制条") {
+            return true
+        }
+        return false
+    }
+
+    static func logFunctionRowGeometry(tag: String) {
+        let roots = functionRowRoots()
+        let widths = roots.map { "\(Int($0.bounds.width))x\(Int($0.bounds.height))" }.joined(separator: ",")
+        var chevronX = -1
+        for root in roots {
+            if let edge = controlStripLeadingEdge(in: root, root: root) {
+                chevronX = Int(edge)
+                break
+            }
+        }
+        let measured = measureAppRegionWidth().map { Int($0) } ?? -1
+        DebugLog.write(
+            "TB_GEOM tag=\(tag) roots=\(roots.count) sizes=\(widths) chevronX=\(chevronX) measuredApp=\(measured)"
+        )
     }
 
     private static func isCloseControl(_ button: NSButton) -> Bool {
