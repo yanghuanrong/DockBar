@@ -1,0 +1,40 @@
+#!/bin/bash
+# 编译并打包成 build/TouchBar.app
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+APP_NAME="TouchBar"
+APP="build/$APP_NAME.app"
+mkdir -p build
+touch build/.metadata_never_index
+
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+    IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    SIGN_IDENTITY="$(awk -F'"' '/Developer ID Application/ {print $2; exit}' <<<"$IDENTITIES")"
+    if [ -z "$SIGN_IDENTITY" ]; then
+        SIGN_IDENTITY="$(awk -F'"' '/Apple Development/ {print $2; exit}' <<<"$IDENTITIES")"
+    fi
+fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+
+echo "Building $APP_NAME (arm64)..."
+swift build -c release --arch arm64
+BIN_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
+BIN_FILE="$BIN_DIR/$APP_NAME"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN_FILE" "$APP/Contents/MacOS/$APP_NAME"
+strip -S "$APP/Contents/MacOS/$APP_NAME" || true
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+
+case "$SIGN_IDENTITY" in
+    -) codesign --force --sign - "$APP" ;;
+    "Developer ID"*)
+        codesign --force --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$APP" ;;
+    *) codesign --force --sign "$SIGN_IDENTITY" "$APP" ;;
+esac
+
+echo "Signed with: $SIGN_IDENTITY"
+echo "Built $APP"
+echo "Run: open $APP"
