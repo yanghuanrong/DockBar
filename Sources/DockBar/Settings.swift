@@ -1,0 +1,194 @@
+import Foundation
+
+enum SettingsKey {
+    static let enabled = "enabled"
+    static let showPinned = "showPinned"
+    static let hideFinder = "hideFinder"
+    static let showTrash = "showTrash"
+    static let showControlStrip = "showControlStrip"
+    static let maxVisibleApps = "maxVisibleApps" // 旧键，仅迁移用
+    static let showQuotaWidgets = "showQuotaWidgets"
+    static let dockIconSpacing = "dockIconSpacing"
+    static let quotaWidgetWidth = "quotaWidgetWidth"
+    static let quotaOrderKeys = "quotaOrderKeys"
+}
+
+enum Settings {
+    private static let defaults = UserDefaults.standard
+
+    /// 图标槽固定 40pt，只调间距
+    static let dockTileWidth = 40
+    static let dockIconPointSize: CGFloat = 24
+    static let dockIconSpacingRange = 0 ... 12
+    static let quotaWidgetWidthRange = 100 ... 420
+    /// Dock 吃满剩余宽度时的下限，避免被额度区挤没
+    static let dockMinWidth = 160
+
+    /// present 后实测的 App 区总宽；有值时优先于经验常量。
+    private static var measuredContentWidth: Int?
+
+    static func registerDefaults() {
+        defaults.register(defaults: [
+            SettingsKey.enabled: true,
+            SettingsKey.showPinned: true,
+            SettingsKey.hideFinder: true,
+            SettingsKey.showTrash: true,
+            SettingsKey.showControlStrip: true,
+            SettingsKey.maxVisibleApps: 10,
+            SettingsKey.showQuotaWidgets: true
+        ])
+        migrateFromLegacyTouchBarDefaultsIfNeeded()
+        // 撤销此前为排黑屏而强制关掉控制条的一次性标记，恢复默认显示
+        if defaults.bool(forKey: "didResetControlStripForVisibility") {
+            defaults.set(true, forKey: SettingsKey.showControlStrip)
+            defaults.removeObject(forKey: "didResetControlStripForVisibility")
+        }
+    }
+
+    /// 从旧应用 com.yanghuanrong.touchbar 拷贝偏好，避免改名后设置全丢。
+    private static func migrateFromLegacyTouchBarDefaultsIfNeeded() {
+        let flag = "didMigrateFromTouchBarApp"
+        guard !defaults.bool(forKey: flag) else { return }
+        defer { defaults.set(true, forKey: flag) }
+        guard let legacy = defaults.persistentDomain(forName: "com.yanghuanrong.touchbar"), !legacy.isEmpty else {
+            return
+        }
+        for (key, value) in legacy {
+            if defaults.object(forKey: key) == nil {
+                defaults.set(value, forKey: key)
+            }
+        }
+        DebugLog.write("Settings.migratedFromTouchBar keys=\(legacy.count)")
+    }
+
+    static var enabled: Bool {
+        get { defaults.bool(forKey: SettingsKey.enabled) }
+        set { defaults.set(newValue, forKey: SettingsKey.enabled) }
+    }
+
+    /// true = 显示 Dock 固定 App；false = 只显示正在运行的 App
+    static var showPinned: Bool {
+        get { defaults.bool(forKey: SettingsKey.showPinned) }
+        set { defaults.set(newValue, forKey: SettingsKey.showPinned) }
+    }
+
+    static var hideFinder: Bool {
+        get { defaults.bool(forKey: SettingsKey.hideFinder) }
+        set { defaults.set(newValue, forKey: SettingsKey.hideFinder) }
+    }
+
+    static var showTrash: Bool {
+        get { defaults.bool(forKey: SettingsKey.showTrash) }
+        set { defaults.set(newValue, forKey: SettingsKey.showTrash) }
+    }
+
+    /// true = 右侧保留系统 Control Strip（音量等）；false = Dock 占满整条
+    static var showControlStrip: Bool {
+        get { defaults.bool(forKey: SettingsKey.showControlStrip) }
+        set { defaults.set(newValue, forKey: SettingsKey.showControlStrip) }
+    }
+
+    /// Dock 左侧显示 Magpie 全部平台额度板
+    static var showQuotaWidgets: Bool {
+        get { defaults.bool(forKey: SettingsKey.showQuotaWidgets) }
+        set { defaults.set(newValue, forKey: SettingsKey.showQuotaWidgets) }
+    }
+
+    /// 自定义区域总宽（额度+Dock）。优先用实测；否则用偏大的经验值顶满到 Control Strip 前的 `<`。
+    static var touchBarContentWidth: Int {
+        if let measuredContentWidth {
+            return measuredContentWidth
+        }
+        // 未实测前的回退：略小于 FunctionRow 根宽，避免 item 总和超标被系统隐藏
+        return showControlStrip ? 820 : 1085
+    }
+
+    static func updateMeasuredContentWidth(_ width: Int) {
+        let clamped = max(500, min(1100, width))
+        guard measuredContentWidth != clamped else { return }
+        measuredContentWidth = clamped
+        DebugLog.write("Settings.measuredContentWidth=\(clamped)")
+    }
+
+    /// Dock 图标间距（pt）；图标大小固定，不开放调整
+    static var dockIconSpacing: Int {
+        get {
+            let value = defaults.object(forKey: SettingsKey.dockIconSpacing) as? Int
+                ?? defaults.integer(forKey: SettingsKey.dockIconSpacing)
+            // 未写过时默认 2（与旧版 stack spacing 一致）；object==nil 时 integer 为 0，需区分「显式 0」
+            if defaults.object(forKey: SettingsKey.dockIconSpacing) == nil {
+                return 2
+            }
+            return dockIconSpacingRange.clamp(value)
+        }
+        set {
+            defaults.set(dockIconSpacingRange.clamp(newValue), forKey: SettingsKey.dockIconSpacing)
+        }
+    }
+
+    /// 额度 widget 轨道宽度（pt）；上限保证 Dock 至少 dockMinWidth
+    static var quotaWidgetWidth: Int {
+        get {
+            let value = defaults.object(forKey: SettingsKey.quotaWidgetWidth) as? Int
+                ?? defaults.integer(forKey: SettingsKey.quotaWidgetWidth)
+            return clampWidgetWidth(value == 0 ? 220 : value)
+        }
+        set {
+            defaults.set(clampWidgetWidth(newValue), forKey: SettingsKey.quotaWidgetWidth)
+        }
+    }
+
+    /// Dock 可视区宽度：吃满「总宽 − 额度」，留足 item 间距余量，避免末项被系统 hidden。
+    static var dockViewportWidth: Int {
+        let widget = showQuotaWidgets ? quotaWidgetWidth : 0
+        return max(dockMinWidth, touchBarContentWidth - widget - 16)
+    }
+
+    /// 额度平台显示顺序（MagpieQuotaEntry.key）；未出现的新平台追加在末尾。
+    static var quotaOrderKeys: [String] {
+        get { defaults.stringArray(forKey: SettingsKey.quotaOrderKeys) ?? [] }
+        set { defaults.set(newValue, forKey: SettingsKey.quotaOrderKeys) }
+    }
+
+    /// 按用户保存的顺序排列；未知 key 保持传入相对顺序接在后面。
+    static func orderedQuotaEntries(_ entries: [MagpieQuotaEntry]) -> [MagpieQuotaEntry] {
+        guard !entries.isEmpty else { return [] }
+        let order = quotaOrderKeys
+        guard !order.isEmpty else { return entries }
+
+        var byKey: [String: MagpieQuotaEntry] = [:]
+        for entry in entries {
+            byKey[entry.key.lowercased()] = entry
+        }
+        var result: [MagpieQuotaEntry] = []
+        var seen = Set<String>()
+        for raw in order {
+            let key = raw.lowercased()
+            guard let entry = byKey[key], !seen.contains(key) else { continue }
+            result.append(entry)
+            seen.insert(key)
+        }
+        for entry in entries {
+            let key = entry.key.lowercased()
+            if seen.insert(key).inserted {
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
+    private static func clampWidgetWidth(_ value: Int) -> Int {
+        let maxWidget = max(
+            quotaWidgetWidthRange.lowerBound,
+            touchBarContentWidth - dockMinWidth
+        )
+        let upper = min(quotaWidgetWidthRange.upperBound, maxWidget)
+        return Swift.min(Swift.max(value, quotaWidgetWidthRange.lowerBound), upper)
+    }
+}
+
+private extension ClosedRange where Bound == Int {
+    func clamp(_ value: Int) -> Int {
+        Swift.min(Swift.max(value, lowerBound), upperBound)
+    }
+}

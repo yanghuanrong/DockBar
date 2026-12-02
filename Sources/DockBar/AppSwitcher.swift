@@ -6,7 +6,7 @@ import ApplicationServices
 /// 2. SkyLight `makeFront` 聚焦窗口
 /// 3. System Events / AppleScript 兜底
 enum AppSwitcher {
-    private static let queue = DispatchQueue(label: "com.yanghuanrong.touchbar.switcher", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "com.yanghuanrong.dockbar.switcher", qos: .userInitiated)
     private static var clickSerial = 0
     private static let clickLock = NSLock()
 
@@ -20,7 +20,21 @@ enum AppSwitcher {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
             return NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
 
+        case .folder:
+            guard let url = tile.url else { return false }
+            return NSWorkspace.shared.open(url)
+
         case .app:
+            // 对齐系统 Dock：再点当前前台 App → 隐藏
+            if tile.isFrontmost, let bundleID = tile.bundleID, !bundleID.isEmpty {
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    .filter { $0.activationPolicy == .regular }
+                if let app = running.first, app.isActive {
+                    let ok = app.hide()
+                    DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
+                    return ok
+                }
+            }
             if let bundleID = tile.bundleID, !bundleID.isEmpty {
                 return launch(bundleIdentifier: bundleID, fallbackURL: tile.url)
             }
@@ -32,6 +46,37 @@ enum AppSwitcher {
         case .divider:
             return false
         }
+    }
+
+    /// 供长按「显示窗口」强制前置，不走「再点隐藏」。
+    @discardableResult
+    static func reveal(bundleIdentifier: String, fallbackURL: URL?, windowID: CGWindowID?) -> Bool {
+        ensurePermissions()
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .filter { $0.activationPolicy == .regular }
+        guard let app = running.first else {
+            return launch(bundleIdentifier: bundleIdentifier, fallbackURL: fallbackURL)
+        }
+        _ = app.unhide()
+        let pid = app.processIdentifier
+        clickLock.lock()
+        clickSerial += 1
+        let serial = clickSerial
+        clickLock.unlock()
+        queue.async {
+            if let windowID, windowID != 0 {
+                let spaces = SkyLightBridge.spaces(of: windowID)
+                if let target = spaces.first {
+                    _ = SkyLightBridge.switchToSpace(target)
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                _ = SkyLightBridge.makeFront(pid: pid, window: windowID)
+                _ = deminimizeWindows(pid: pid, bundleID: bundleIdentifier, bringFront: false)
+            } else {
+                _ = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
+            }
+        }
+        return true
     }
 
     @discardableResult
@@ -366,32 +411,35 @@ enum AppSwitcher {
 
     // MARK: - Permissions / fallbacks
 
-    private static var didPromptAX = false
-    private static var didWarnMissingAX = false
+    private static let axWarnKey = "didWarnMissingAccessibility"
 
+    /// 只静默检查，绝不在启动时弹出系统「辅助功能」对话框。
+    /// （每次 ad-hoc 重签会换代码签名，系统弹窗也不会真正记住勾选。）
     static func ensurePermissions() {
-        let trusted = AXIsProcessTrusted()
-        if !trusted && !didPromptAX {
-            didPromptAX = true
-            let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(opts)
-        }
         DebugLog.write("AX trusted=\(AXIsProcessTrusted()) sky=\(SkyLightBridge.isAvailable)")
     }
 
-    /// 还原最小化窗口需要辅助功能；缺失时打开设置页（只提示一次）。
+    /// 用户点「检查切换权限」时才主动请求系统提示。
+    static func promptAccessibilityIfNeeded() {
+        guard !AXIsProcessTrusted() else { return }
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+    }
+
+    /// 还原最小化失败时提示一次（自定义 Alert，不是系统 TCC 弹窗）。
     static func warnIfAccessibilityMissing() {
-        guard !AXIsProcessTrusted(), !didWarnMissingAX else { return }
-        didWarnMissingAX = true
+        guard !AXIsProcessTrusted() else { return }
+        if UserDefaults.standard.bool(forKey: axWarnKey) { return }
+        UserDefaults.standard.set(true, forKey: axWarnKey)
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "需要辅助功能权限"
             alert.informativeText = """
-            从 Dock 托盘恢复最小化窗口需要「辅助功能」。
+            恢复最小化窗口需要「辅助功能」。
 
             请到 系统设置 → 隐私与安全性 → 辅助功能
-            开启 TouchBar（路径应为 /Applications/TouchBar.app）。
-            若列表里有多个 TouchBar，先删掉旧的再重新打开本应用勾选。
+            勾选 /Applications/DockBar.app。
+            若列表有多个 DockBar，删掉旧项后重新勾选一次。
             """
             alert.alertStyle = .warning
             alert.addButton(withTitle: "打开设置")

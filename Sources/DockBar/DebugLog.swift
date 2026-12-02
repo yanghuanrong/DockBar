@@ -2,8 +2,8 @@ import Foundation
 
 enum DebugLog {
     private static let path = (NSHomeDirectory() as NSString)
-        .appendingPathComponent("Documents/project/lear/TouchBar/build/touchbar-debug.log")
-    private static let queue = DispatchQueue(label: "com.yanghuanrong.touchbar.log")
+        .appendingPathComponent("Documents/project/lear/TouchBar/build/dockbar-debug.log")
+    private static let queue = DispatchQueue(label: "com.yanghuanrong.dockbar.log")
 
     static func write(_ message: String) {
         let line = "\(ISO8601DateFormatter().string(from: Date()))  \(message)\n"
