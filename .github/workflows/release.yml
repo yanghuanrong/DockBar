@@ -1,0 +1,98 @@
+name: Release
+
+# 推 v* 标签时触发：构建 DMG、创建 GitHub Release，并更新共用的 homebrew-tap。
+# 用法：git tag v0.2.0 && git push origin v0.2.0
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build app and DMG
+        run: ./scripts/build.sh dmg
+
+      - name: Create release and upload DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          gh release create "$TAG" "build/DockBar-${VERSION}.dmg" \
+            --title "DockBar $TAG" \
+            --generate-notes
+
+      - name: Update Homebrew cask
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          if [ -z "${TAP_DEPLOY_KEY}" ]; then
+            echo "未配置 TAP_DEPLOY_KEY，跳过 homebrew-tap 更新"
+            exit 0
+          fi
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          DMG="build/DockBar-${VERSION}.dmg"
+          SHA="$(shasum -a 256 "${DMG}" | awk '{print $1}')"
+
+          export GIT_SSH_COMMAND="ssh -i ${HOME}/tap_key -o StrictHostKeyChecking=no -o IdentitiesOnly=yes"
+          echo "${TAP_DEPLOY_KEY}" > "${HOME}/tap_key"
+          chmod 600 "${HOME}/tap_key"
+          rm -rf "${HOME}/homebrew-tap"
+          git clone git@github.com:yanghuanrong/homebrew-tap.git "${HOME}/homebrew-tap"
+
+          CASK="${HOME}/homebrew-tap/Casks/dockbar.rb"
+          sed -i '' -E "s|^  version \"[^\"]*\"|  version \"${VERSION}\"|" "${CASK}"
+          sed -i '' -E "s|^  sha256 \"[^\"]*\"|  sha256 \"${SHA}\"|" "${CASK}"
+
+          cd "${HOME}/homebrew-tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/dockbar.rb
+          if git diff --cached --quiet; then
+            echo "cask 无变化，跳过提交"
+          else
+            git commit -m "dockbar ${VERSION}"
+            git push
+          fi
+
+      - name: Update README DMG size badge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          BYTES="$(stat -f%z "build/DockBar-${VERSION}.dmg")"
+          if [ "${BYTES}" -ge 1048576 ]; then
+            SIZE="$(awk "BEGIN{printf \"%.1f\", ${BYTES}/1048576}")MB"
+          else
+            SIZE="$(awk "BEGIN{printf \"%.0f\", ${BYTES}/1024}")KB"
+          fi
+
+          BRANCH="docs/dmg-badge-${TAG}"
+          git fetch origin mster
+          git checkout -b "${BRANCH}"
+          git reset --hard origin/mster
+
+          sed -i '' -E \
+            "s|(\\[!\\[DMG 体积\\]\\()https[^)]*(\\)\\].*)|\\1https://img.shields.io/badge/DMG%E4%BD%93%E7%A7%AF-${SIZE}-blue\\2|" \
+            README.md
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if git diff --cached --quiet; then
+            echo "README 无变化，跳过提交"
+          else
+            git commit -m "docs: 更新 DMG 体积徽章为 ${SIZE}"
+            git push origin "${BRANCH}"
+            gh pr create --base mster --head "${BRANCH}" --title "docs: 更新 DMG 体积徽章为 ${SIZE}" \
+              --body "发版 ${TAG} 自动提交（release workflow）"
+            gh pr merge --auto --squash
+          fi
