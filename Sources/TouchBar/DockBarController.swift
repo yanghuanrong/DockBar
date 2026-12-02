@@ -57,10 +57,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
         TouchBarBridge.hideCloseBox()
         configureScrollView()
-        TouchBarBridge.addTrayItem(trayItem)
         startObserving()
         refresh(forceRebuild: true)
         TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
+        syncTrayItem()
 
         if Settings.enabled {
             present()
@@ -84,6 +84,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         dismiss()
         TouchBarBridge.removeTrayItem(trayItem)
         DebugLog.write("DockBarController.stop")
+    }
+
+    /// Control Strip 模式不注入托盘图标（会挤在音量旁）；占满模式才保留，方便关掉后点回 Dock。
+    private func syncTrayItem() {
+        if Settings.showControlStrip {
+            TouchBarBridge.removeTrayItem(trayItem)
+        } else {
+            TouchBarBridge.addTrayItem(trayItem)
+        }
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -123,6 +132,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     func reloadLayout() {
         TouchBarSetup.applyLayout(showControlStrip: Settings.showControlStrip)
+        syncTrayItem()
         dismiss()
         if Settings.enabled {
             present()
@@ -342,7 +352,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         guard Settings.enabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             guard let self else { return }
-            TouchBarBridge.addTrayItem(self.trayItem)
+            self.syncTrayItem()
             self.refresh(forceRebuild: true)
             self.present()
             DebugLog.write("recover visible=\(self.touchBar.isVisible)")
