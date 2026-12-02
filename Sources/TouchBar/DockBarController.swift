@@ -185,6 +185,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.frame = NSRect(x: 0, y: 0, width: Metrics.maxWidth, height: Metrics.barHeight)
+        // 让子视图能收到 Touch Bar 的 direct 触摸
+        scrollView.allowedTouchTypes = [.direct]
+        stackView.allowedTouchTypes = [.direct]
     }
 
     private func scheduleRefresh(forceRebuild: Bool, debounce: TimeInterval = 0.15) {
@@ -257,27 +260,19 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     private func makeButton(tile: DockTile, index: Int) -> DockTileButton {
         let button = DockTileButton(frame: NSRect(x: 0, y: 0, width: Metrics.tileWidth, height: Metrics.barHeight))
-        button.bezelStyle = .regularSquare
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.imageScaling = .scaleProportionallyDown
-        button.focusRingType = .none
-        button.tag = index
         button.tileIndex = index
-        button.target = self
-        button.action = #selector(tileClicked(_:))
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(equalToConstant: Metrics.tileWidth),
             button.heightAnchor.constraint(equalToConstant: Metrics.barHeight)
         ])
 
-        let press = NSPressGestureRecognizer(target: self, action: #selector(tileLongPressed(_:)))
-        press.minimumPressDuration = 0.45
-        press.allowableMovement = 8
-        button.addGestureRecognizer(press)
-
-        button.registerForDraggedTypes([.fileURL])
+        button.onTap = { [weak self] sender in
+            self?.tileClicked(sender)
+        }
+        button.onLongPress = { [weak self] sender in
+            self?.tileLongPressed(sender)
+        }
         button.onDropURLs = { [weak self] index, urls in
             self?.handleDrop(at: index, urls: urls) ?? false
         }
@@ -292,7 +287,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             guard tile.kind == .app || tile.kind == .trash || tile.kind == .folder else { continue }
             guard buttonIndex < buttons.count else { break }
             let button = buttons[buttonIndex]
-            button.tag = index
             button.tileIndex = index
             applyAppearance(to: button, tile: tile)
             buttonIndex += 1
@@ -319,7 +313,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         let idleAlpha: CGFloat = (displayTile.isRunning || displayTile.kind == .trash || displayTile.kind == .folder) ? 1 : 0.42
-        button.wantsLayer = true
         if displayTile.isLaunching {
             let bounce = abs(sin(Double(bouncePhase) * .pi / 5))
             button.alphaValue = CGFloat(0.55 + 0.45 * bounce)
@@ -329,12 +322,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             button.layer?.transform = CATransform3DIdentity
         }
 
-        button.layer?.cornerRadius = 6
         button.layer?.backgroundColor = displayTile.isFrontmost
             ? NSColor.darkGray.cgColor
             : NSColor.clear.cgColor
         applyBadge(to: button, label: displayTile.badgeLabel)
-        button.toolTip = displayTile.displayName
+        button.toolTipText = displayTile.displayName
     }
 
     private func handleDrop(at index: Int, urls: [URL]) -> Bool {
@@ -406,6 +398,8 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         field.layer?.cornerRadius = 6
         field.layer?.masksToBounds = true
         field.isHidden = true
+        // 角标不拦截触摸
+        field.allowedTouchTypes = []
         button.addSubview(field)
         return field
     }
@@ -423,14 +417,14 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     @objc private func tileClicked(_ sender: DockTileButton) {
         lastInteractionAt = Date()
-        let index = sender.tag
+        let index = sender.tileIndex
         guard index >= 0, index < tiles.count else {
             DebugLog.write("tileClicked invalid tag=\(index)")
             return
         }
         let tile = tiles[index]
         DebugLog.write("tileClicked index=\(index) bundle=\(tile.bundleID ?? tile.url?.lastPathComponent ?? "?")")
-        if tile.kind == .app, !tile.isRunning, let key = launchingKey(for: tile) {
+        if tile.kind == DockTile.Kind.app, !tile.isRunning, let key = launchingKey(for: tile) {
             launchingKeys.insert(key)
             startBounce()
         }
@@ -438,15 +432,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         scheduleRefresh(forceRebuild: false, debounce: 0.2)
     }
 
-    @objc private func tileLongPressed(_ gesture: NSPressGestureRecognizer) {
-        guard gesture.state == .began,
-              let button = gesture.view as? DockTileButton
-        else { return }
+    private func tileLongPressed(_ button: DockTileButton) {
         lastInteractionAt = Date()
-        let index = button.tag
+        let index = button.tileIndex
         guard index >= 0, index < tiles.count else { return }
         let tile = tiles[index]
         guard tile.kind == .app || tile.kind == .folder || tile.kind == .trash else { return }
+        DebugLog.write("tileLongPressed index=\(index) bundle=\(tile.bundleID ?? tile.url?.lastPathComponent ?? "?")")
         showContextMenu(for: tile, relativeTo: button)
     }
 
@@ -505,8 +497,35 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
 
         activeMenuButton = button
-        let point = NSPoint(x: button.bounds.midX, y: button.bounds.maxY + 4)
-        menu.popUp(positioning: nil, at: point, in: button)
+        // Touch Bar view 不能作为菜单锚点；在主屏底部弹出
+        DispatchQueue.main.async {
+            self.popUpMenuOnScreen(menu)
+        }
+    }
+
+    private func popUpMenuOnScreen(_ menu: NSMenu) {
+        let screen = NSScreen.main?.visibleFrame
+            ?? NSScreen.screens.first?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 800, height: 600)
+        let location = NSPoint(x: screen.midX, y: screen.minY + 36)
+
+        // 用透明窗口做锚点，保证菜单一定出现在主屏上
+        let anchor = NSWindow(
+            contentRect: NSRect(x: location.x, y: location.y, width: 1, height: 1),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        anchor.isOpaque = false
+        anchor.backgroundColor = .clear
+        anchor.level = .floating
+        anchor.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        anchor.orderFrontRegardless()
+
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+        anchor.contentView = view
+        menu.popUp(positioning: nil, at: .zero, in: view)
+        anchor.orderOut(nil)
     }
 
     private final class WindowMenuPayload: NSObject {
