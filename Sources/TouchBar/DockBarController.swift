@@ -160,6 +160,21 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         )
     }
 
+    /// 自动测试：对第一个可操作 tile 触发长按二级条。
+    func debugSimulateLongPressActions() {
+        guard let index = tiles.firstIndex(where: { $0.kind == .app || $0.kind == .folder || $0.kind == .trash }) else {
+            DebugLog.write("debugLongPress fail=no-tile")
+            return
+        }
+        let tile = tiles[index]
+        DebugLog.write("debugLongPress begin index=\(index) app=\(tile.displayName)")
+        presentActions(for: tile)
+        let ids = touchBar.defaultItemIdentifiers.map(\.rawValue)
+        DebugLog.write(
+            "debugLongPress done mode=\(mode == .actions ? "actions" : "dock") ids=\(ids) actionViews=\(actionsStackView.arrangedSubviews.count) barVisible=\(touchBar.isVisible)"
+        )
+    }
+
     func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
         if identifier == escSpacerID {
             // 不能用零尺寸：系统会忽略 replacement，仍画默认 x
@@ -349,7 +364,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsStackView.arrangedSubviews.forEach { $0.removeFromSuperview() }
         guard let tile = actionTile else { return }
 
-        let back = TouchBarChipButton(title: "返回")
+        let back = TouchBarChipButton(title: "返回", style: .neutral)
         back.onTap = { [weak self] in
             self?.lastInteractionAt = Date()
             self?.presentDock(forceDismiss: false)
@@ -366,23 +381,23 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         switch tile.kind {
         case .app:
             let openTitle = tile.isRunning ? "显示" : "打开"
-            actionsStackView.addArrangedSubview(chip(openTitle) { [weak self] in
+            actionsStackView.addArrangedSubview(chip(openTitle, style: .primary) { [weak self] in
                 self?.runActionOpen(tile)
             })
             if tile.isRunning {
-                actionsStackView.addArrangedSubview(chip("隐藏") { [weak self] in
+                actionsStackView.addArrangedSubview(chip("隐藏", style: .caution) { [weak self] in
                     self?.runActionHide(tile)
                 })
-                actionsStackView.addArrangedSubview(chip("退出") { [weak self] in
+                actionsStackView.addArrangedSubview(chip("退出", style: .destructive) { [weak self] in
                     self?.runActionQuit(tile)
                 })
             }
             if !tile.isTemporary, tile.url != nil {
-                actionsStackView.addArrangedSubview(chip("前移") { [weak self] in
+                actionsStackView.addArrangedSubview(chip("前移", style: .neutral) { [weak self] in
                     self?.movePinned(tile, direction: -1)
                     self?.presentDock(forceDismiss: false)
                 })
-                actionsStackView.addArrangedSubview(chip("后移") { [weak self] in
+                actionsStackView.addArrangedSubview(chip("后移", style: .neutral) { [weak self] in
                     self?.movePinned(tile, direction: 1)
                     self?.presentDock(forceDismiss: false)
                 })
@@ -390,7 +405,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             for window in actionWindows.prefix(10) {
                 let name = window.isMinimized ? "\(window.title.truncated(to: 12))↓" : window.title.truncated(to: 14)
                 let wid = window.windowID
-                actionsStackView.addArrangedSubview(chip(name) { [weak self] in
+                actionsStackView.addArrangedSubview(chip(name, style: .neutral) { [weak self] in
                     self?.lastInteractionAt = Date()
                     _ = DockAppMenu.showWindow(tile: tile, windowID: wid)
                     self?.presentDock(forceDismiss: false)
@@ -398,11 +413,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 })
             }
         case .folder, .trash:
-            actionsStackView.addArrangedSubview(chip("打开") { [weak self] in
+            actionsStackView.addArrangedSubview(chip("打开", style: .primary) { [weak self] in
                 self?.runActionOpen(tile)
             })
             if tile.kind == .folder, let url = tile.url {
-                actionsStackView.addArrangedSubview(chip("Finder") { [weak self] in
+                actionsStackView.addArrangedSubview(chip("Finder", style: .neutral) { [weak self] in
                     self?.lastInteractionAt = Date()
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                     self?.presentDock(forceDismiss: false)
@@ -422,8 +437,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsStackView.setFrameSize(NSSize(width: max(contentWidth, viewport), height: Metrics.barHeight))
     }
 
-    private func chip(_ title: String, action: @escaping () -> Void) -> TouchBarChipButton {
-        let button = TouchBarChipButton(title: title)
+    private func chip(
+        _ title: String,
+        style: TouchBarChipButton.Style = .neutral,
+        action: @escaping () -> Void
+    ) -> TouchBarChipButton {
+        let button = TouchBarChipButton(title: title, style: style)
         button.onTap = { [weak self] in
             self?.lastInteractionAt = Date()
             action()

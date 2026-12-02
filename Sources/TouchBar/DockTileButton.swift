@@ -1,7 +1,6 @@
 import AppKit
 
-/// Touch Bar Dock 图标：尽量贴近系统 NSButton，保证能画出来。
-/// 长按先走 mouseDown 计时；不改 allowedTouchTypes，避免整条黑屏。
+/// Touch Bar Dock 图标：NSButton 保证能画；`.direct` 触摸区分短按 / 长按。
 final class DockTileButton: NSButton {
     var tileIndex: Int = 0
     var onTap: ((DockTileButton) -> Void)?
@@ -10,7 +9,8 @@ final class DockTileButton: NSButton {
 
     private var holdTimer: Timer?
     private var longPressFired = false
-    private let holdDuration: TimeInterval = 0.5
+    private var touchActive = false
+    private let holdDuration: TimeInterval = 0.45
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -28,8 +28,11 @@ final class DockTileButton: NSButton {
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
         focusRingType = .none
-        target = self
-        action = #selector(handleClick)
+        // 只在图标按钮上开 direct，避免整段 scrollView 开 direct 导致黑屏
+        allowedTouchTypes = [.direct]
+        // 不用 target/action，避免和长按抢事件
+        target = nil
+        action = nil
         registerForDraggedTypes([.fileURL])
     }
 
@@ -38,7 +41,27 @@ final class DockTileButton: NSButton {
         set { tileIndex = newValue }
     }
 
-    @objc private func handleClick() {
+    // MARK: - Touch Bar
+
+    override func touchesBegan(with event: NSEvent) {
+        touchActive = true
+        longPressFired = false
+        armHoldTimer()
+    }
+
+    override func touchesMoved(with event: NSEvent) {
+        guard touchActive, let touch = event.touches(for: self).first else { return }
+        if !bounds.insetBy(dx: -8, dy: -8).contains(touch.location(in: self)) {
+            cancelHoldTimer()
+        }
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        defer {
+            touchActive = false
+            cancelHoldTimer()
+        }
+        guard touchActive else { return }
         if longPressFired {
             longPressFired = false
             return
@@ -46,12 +69,37 @@ final class DockTileButton: NSButton {
         onTap?(self)
     }
 
-    override func mouseDown(with event: NSEvent) {
+    override func touchesCancelled(with event: NSEvent) {
+        touchActive = false
         longPressFired = false
-        armHoldTimer()
-        super.mouseDown(with: event)
         cancelHoldTimer()
     }
+
+    // MARK: - Mouse（调试）
+
+    override func mouseDown(with event: NSEvent) {
+        touchActive = true
+        longPressFired = false
+        armHoldTimer()
+        // 不调用 super，避免 NSButton tracking 吃掉长按
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            touchActive = false
+            cancelHoldTimer()
+        }
+        guard touchActive else { return }
+        if longPressFired {
+            longPressFired = false
+            return
+        }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onTap?(self)
+        }
+    }
+
+    // MARK: - Drag drop
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         canAccept(sender) ? .copy : []

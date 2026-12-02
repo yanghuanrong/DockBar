@@ -53,6 +53,11 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         subtitle.font = .systemFont(ofSize: 12)
         subtitle.translatesAutoresizingMaskIntoConstraints = false
 
+        let versionLabel = NSTextField(labelWithString: AppVersion.detailLine)
+        versionLabel.textColor = .tertiaryLabelColor
+        versionLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+
         for button in [
             enabledButton, runningOnlyButton, hideFinderButton, showTrashButton, showControlStripButton
         ] {
@@ -94,6 +99,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
         let stack = NSStackView(views: [
             title,
             subtitle,
+            versionLabel,
             separator(),
             enabledButton,
             runningOnlyButton,
@@ -143,7 +149,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate {
             maxVisiblePopup.selectItem(at: index)
         }
 
-        statusLabel.stringValue = "触控栏模式：\(TouchBarSetup.modeDescription)"
+        statusLabel.stringValue = "触控栏模式：\(TouchBarSetup.modeDescription)\n\(AppVersion.detailLine)"
     }
 
     @objc private func toggleChanged(_ sender: NSButton) {

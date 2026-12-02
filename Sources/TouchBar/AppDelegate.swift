@@ -63,6 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             self?.showSettings()
         }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.touchbar.debug.long-press"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.dock.debugSimulateLongPressActions()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
