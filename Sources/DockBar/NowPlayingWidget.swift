@@ -29,6 +29,7 @@ final class NowPlayingWidget: NSObject, TouchBarWidget {
 
     var id: NSTouchBarItem.Identifier { itemID }
     var isEnabled: Bool { Settings.showNowPlaying }
+    var contentView: NSView? { viewport }
 
     init(store: NowPlayingStore = .shared) {
         self.store = store

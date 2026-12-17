@@ -1,12 +1,12 @@
 import AppKit
 
-/// DockBar 设置面板：macOS 系统 Settings 侧边栏风（方向 A）。
-/// 左侧导航（通用 / 布局 / 额度），右侧分组卡片：图标 + 文字 + NSSwitch。
-/// 业务逻辑（开关行为、额度排序、分区条拖拽）与旧版完全一致。
+/// DockBar 设置面板：macOS 系统 Settings 侧边栏风（v2 精修）。
+/// 无内容区大标题（页面身份 = 侧边栏选中态）、侧边栏悬停态、
+/// 行高 36、分隔线内缩对齐文字、版本/状态收进侧边栏底部、退出为弱化红字行。
+/// 业务逻辑与旧版一致。
 final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private weak var dock: DockBarController?
     private var window: NSWindow?
-    private var pageTitleLabel: NSTextField?
     private var navRows: [NavRowView] = []
     private let accent = NSColor.controlAccentColor
 
@@ -23,7 +23,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     private let layoutValueLabel = NSTextField(labelWithString: "")
     private let spacingSlider = NSSlider()
     private let spacingValueLabel = NSTextField(labelWithString: "")
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusFooterLabel = NSTextField(labelWithString: "")
+    private let versionFooterLabel = NSTextField(labelWithString: "")
 
     private let orderScroll = NSScrollView()
     private let orderTable = NSTableView()
@@ -32,8 +33,6 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     private var orderEntries: [MagpieQuotaEntry] = []
 
     private let tabView = NSTabView()
-    private let permissionsButton = NSButton(title: "检查切换权限…", target: nil, action: nil)
-    private let quitButton = NSButton(title: "退出 DockBar", target: nil, action: nil)
 
     init(dock: DockBarController) {
         self.dock = dock
@@ -57,8 +56,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
     private func makeWindow() -> NSWindow {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 430),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 470),
+            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
@@ -66,6 +65,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         win.titlebarAppearsTransparent = true
         win.isReleasedWhenClosed = false
         win.delegate = self
+        win.minSize = NSSize(width: 620, height: 400)
 
         let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -84,12 +84,6 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         appTitle.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(appTitle)
 
-        let versionLabel = NSTextField(labelWithString: AppVersion.detailLine)
-        versionLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        versionLabel.textColor = .secondaryLabelColor
-        versionLabel.translatesAutoresizingMaskIntoConstraints = false
-        sidebar.addSubview(versionLabel)
-
         let navs: [(String, String)] = [("通用", "gearshape"), ("布局", "slider.horizontal.3"), ("额度", "gauge")]
         for (i, nav) in navs.enumerated() {
             let row = makeNavRow(title: nav.0, icon: nav.1, index: i)
@@ -99,18 +93,30 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             NSLayoutConstraint.activate([
                 row.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
                 row.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
-                row.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 86 + CGFloat(i) * 34),
-                row.heightAnchor.constraint(equalToConstant: 28)
+                row.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 82 + CGFloat(i) * 38),
+                row.heightAnchor.constraint(equalToConstant: 30)
             ])
         }
 
-        // 内容区
-        let pageTitle = NSTextField(labelWithString: "通用")
-        pageTitle.font = .systemFont(ofSize: 18, weight: .bold)
-        pageTitle.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(pageTitle)
-        pageTitleLabel = pageTitle
+        // 侧边栏底部 footer：状态 + 版本（成熟产品惯例位置）
+        let footerSeparator = NSView()
+        footerSeparator.wantsLayer = true
+        footerSeparator.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        footerSeparator.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(footerSeparator)
 
+        statusFooterLabel.font = .systemFont(ofSize: 10)
+        statusFooterLabel.textColor = .secondaryLabelColor
+        statusFooterLabel.lineBreakMode = .byTruncatingTail
+        statusFooterLabel.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(statusFooterLabel)
+
+        versionFooterLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        versionFooterLabel.textColor = .secondaryLabelColor
+        versionFooterLabel.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(versionFooterLabel)
+
+        // 内容区（无大标题，页面身份 = 侧边栏选中态）
         tabView.tabViewType = .noTabsNoBorder
         tabView.translatesAutoresizingMaskIntoConstraints = false
         tabView.addTabViewItem(makeTab(id: "general", label: "通用", page: makeGeneralPage()))
@@ -124,17 +130,24 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             sidebar.widthAnchor.constraint(equalToConstant: 176),
 
-            appTitle.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 48),
+            appTitle.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 46),
             appTitle.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
-            versionLabel.topAnchor.constraint(equalTo: appTitle.bottomAnchor, constant: 2),
-            versionLabel.leadingAnchor.constraint(equalTo: appTitle.leadingAnchor),
 
-            pageTitle.topAnchor.constraint(equalTo: root.topAnchor, constant: 46),
-            pageTitle.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 24),
+            footerSeparator.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
+            footerSeparator.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
+            footerSeparator.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -46),
+            footerSeparator.heightAnchor.constraint(equalToConstant: 1),
 
-            tabView.topAnchor.constraint(equalTo: pageTitle.bottomAnchor, constant: 10),
-            tabView.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 20),
-            tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            statusFooterLabel.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            statusFooterLabel.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
+            statusFooterLabel.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -30),
+
+            versionFooterLabel.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            versionFooterLabel.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -12),
+
+            tabView.topAnchor.constraint(equalTo: root.topAnchor, constant: 40),
+            tabView.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 24),
+            tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
             tabView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
 
@@ -153,18 +166,21 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return item
     }
 
-    // MARK: - 侧边栏导航
+    // MARK: - 侧边栏导航（含悬停态）
 
     private final class NavRowView: NSView {
         var onSelect: (() -> Void)?
-        var selectedIndex: Int = -1
+        var rowIndex: Int = -1
+        private var isSelectedRow = false
+        private var accentColor: NSColor = .controlAccentColor
+        private var tracking: NSTrackingArea?
         let iconView = NSImageView()
         let titleLabel = NSTextField(labelWithString: "")
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
             wantsLayer = true
-            layer?.cornerRadius = 6
+            layer?.cornerRadius = 7
             translatesAutoresizingMaskIntoConstraints = false
             iconView.translatesAutoresizingMaskIntoConstraints = false
             titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
@@ -185,9 +201,29 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             fatalError("init(coder:) has not been implemented")
         }
 
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if tracking == nil {
+                tracking = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow], owner: self)
+                addTrackingArea(tracking!)
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard !isSelectedRow else { return }
+            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.05).cgColor
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            guard !isSelectedRow else { return }
+            layer?.backgroundColor = NSColor.clear.cgColor
+        }
+
         @objc private func clicked() { onSelect?() }
 
         func setSelected(_ selected: Bool, accent: NSColor) {
+            isSelectedRow = selected
+            accentColor = accent
             layer?.backgroundColor = selected ? accent.cgColor : NSColor.clear.cgColor
             titleLabel.textColor = selected ? .white : .labelColor
             iconView.contentTintColor = selected ? .white : .secondaryLabelColor
@@ -196,6 +232,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
     private func makeNavRow(title: String, icon: String, index: Int) -> NavRowView {
         let row = NavRowView()
+        row.rowIndex = index
         row.iconView.image = tintedSymbol(named: icon, pointSize: 12, color: .secondaryLabelColor)
         row.titleLabel.stringValue = title
         row.onSelect = { [weak self] in self?.selectNav(index) }
@@ -206,7 +243,6 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         for (i, row) in navRows.enumerated() {
             row.setSelected(i == index, accent: accent)
         }
-        pageTitleLabel?.stringValue = ["通用", "布局", "额度"][index]
         tabView.selectTabViewItem(at: index)
     }
 
@@ -220,7 +256,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     }
 
     /// 行：图标 + 文字（或自定义视图）+ 弹性空白 + 附件（开关/按钮）
-    private func makeRow(icon: String, title: String? = nil, custom: NSView? = nil, accessory: NSView? = nil) -> NSView {
+    private func makeRow(icon: String, title: String? = nil, titleColor: NSColor = .labelColor,
+                         custom: NSView? = nil, accessory: NSView? = nil) -> NSView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -234,6 +271,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         if let title {
             let label = NSTextField(labelWithString: title)
             label.font = .systemFont(ofSize: 13)
+            label.textColor = titleColor
             row.addArrangedSubview(label)
         }
         if let custom {
@@ -248,7 +286,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return row
     }
 
-    private func makeCard(rows: [NSView]) -> NSView {
+    /// 行高 36；分隔线从文字起点开始（System Settings 细节）
+    private func makeCard(rows: [(NSView, CGFloat)]) -> NSView {
         let card = NSView()
         card.wantsLayer = true
         card.layer?.cornerRadius = 10
@@ -261,30 +300,39 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
-        stack.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
+        stack.edgeInsets = NSEdgeInsets(top: 5, left: 16, bottom: 5, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 5),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
             stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -5)
         ])
 
-        for (i, row) in rows.enumerated() {
+        for (i, entry) in rows.enumerated() {
+            let row = entry.0
             stack.addArrangedSubview(row)
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(equalTo: stack.widthAnchor),
-                row.heightAnchor.constraint(equalToConstant: 30)
+                row.heightAnchor.constraint(equalToConstant: entry.1)
             ])
             if i < rows.count - 1 {
+                let wrapper = NSView()
+                wrapper.translatesAutoresizingMaskIntoConstraints = false
                 let line = NSView()
                 line.wantsLayer = true
                 line.layer?.backgroundColor = NSColor.separatorColor.cgColor
                 line.translatesAutoresizingMaskIntoConstraints = false
-                stack.addArrangedSubview(line)
+                wrapper.addSubview(line)
+                stack.addArrangedSubview(wrapper)
                 NSLayoutConstraint.activate([
-                    line.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                    wrapper.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                    wrapper.heightAnchor.constraint(equalToConstant: 1),
+                    // 内缩：从图标+间距之后的文字起点开始（图标 18 + 间距 8）
+                    line.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: 26),
+                    line.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+                    line.centerYAnchor.constraint(equalTo: wrapper.centerYAnchor),
                     line.heightAnchor.constraint(equalToConstant: 1)
                 ])
             }
@@ -300,7 +348,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         stack.translatesAutoresizingMaskIntoConstraints = false
         views.forEach { stack.addArrangedSubview($0) }
         // 卡片等宽元素填满页面宽度
-        for view in views where view is NSView && !(view is NSTextField) {
+        for view in views where !(view is NSTextField) {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         let page = NSView()
@@ -318,31 +366,33 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     // MARK: - Pages
 
     private func makeGeneralPage() -> NSView {
-        let hint = NSTextField(labelWithString: "触控栏模式需在 系统设置 → 键盘 → 触控栏显示 中选择「App 控制」")
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
+        let permissionsRow = makeRow(icon: "lock.shield", title: "检查切换权限…", titleColor: accent)
+        let permGesture = NSClickGestureRecognizer(target: self, action: #selector(checkPermissions))
+        permissionsRow.addGestureRecognizer(permGesture)
+
+        let quitRow = makeRow(icon: "power", title: "退出 DockBar", titleColor: .systemRed)
+        let quitGesture = NSClickGestureRecognizer(target: self, action: #selector(quitApp))
+        quitRow.addGestureRecognizer(quitGesture)
 
         return page([
             sectionLabel("Dock 显示"),
             makeCard(rows: [
-                makeRow(icon: "dock.rectangle", title: "在 Touch Bar 上显示 Dock", accessory: enabledSwitch),
-                makeRow(icon: "rectangle.stack", title: "只显示正在运行的 App", accessory: runningOnlySwitch),
-                makeRow(icon: "macwindow", title: "隐藏 Finder", accessory: hideFinderSwitch),
-                makeRow(icon: "trash", title: "显示废纸篓", accessory: showTrashSwitch),
-                makeRow(icon: "slider.horizontal.3", title: "显示系统控制条（音量等）", accessory: showControlStripSwitch)
+                (makeRow(icon: "dock.rectangle", title: "在 Touch Bar 上显示 Dock", accessory: enabledSwitch), 36),
+                (makeRow(icon: "rectangle.stack", title: "只显示正在运行的 App", accessory: runningOnlySwitch), 36),
+                (makeRow(icon: "macwindow", title: "隐藏 Finder", accessory: hideFinderSwitch), 36),
+                (makeRow(icon: "trash", title: "显示废纸篓", accessory: showTrashSwitch), 36),
+                (makeRow(icon: "slider.horizontal.3", title: "显示系统控制条（音量等）", accessory: showControlStripSwitch), 36)
             ]),
             sectionLabel("左侧组件"),
             makeCard(rows: [
-                makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: showQuotaSwitch),
-                makeRow(icon: "music.note", title: "显示正在播放（音乐，任意播放器）", accessory: showNowPlayingSwitch)
+                (makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: showQuotaSwitch), 36),
+                (makeRow(icon: "music.note", title: "显示正在播放（音乐，任意播放器）", accessory: showNowPlayingSwitch), 36)
             ]),
             sectionLabel("系统"),
             makeCard(rows: [
-                makeRow(icon: "info.circle", custom: statusLabel),
-                makeRow(icon: "lock.shield", custom: permissionsButton),
-                makeRow(icon: "power", custom: quitButton)
-            ]),
-            hint
+                (permissionsRow, 36),
+                (quitRow, 36)
+            ])
         ])
     }
 
@@ -355,19 +405,19 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         spacingValueLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         spacingValueLabel.textColor = .secondaryLabelColor
 
+        let stripCard = makeCard(rows: [
+            (makeRow(icon: "hand.draw", title: "拖分隔条改宽度；拖色块换顺序 / 左右侧"), 26),
+            (layoutStrip, 44),
+            (makeRow(icon: "ruler", custom: layoutValueLabel), 22)
+        ])
+
         let spacingRow = makeRow(icon: "arrow.left.and.right", title: "图标间距", custom: spacingSlider, accessory: spacingValueLabel)
 
         return page([
-            sectionLabel("Touch Bar 分区（可拖拽）"),
-            layoutStrip,
-            layoutValueLabel,
-            hint,
+            sectionLabel("Touch Bar 分区"),
+            stripCard,
             sectionLabel("图标间距"),
-            makeCard(rows: [spacingRow]),
-            sectionLabel("左侧组件"),
-            makeCard(rows: [
-                makeRow(icon: "music.note", title: "显示正在播放（音乐，任意播放器）", accessory: showNowPlayingSwitch)
-            ])
+            makeCard(rows: [(spacingRow, 36)])
         ])
     }
 
@@ -384,12 +434,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return page([
             sectionLabel("显示"),
             makeCard(rows: [
-                makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: showQuotaSwitch)
+                (makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: showQuotaSwitch), 36)
             ]),
             sectionLabel("平台顺序"),
             makeCard(rows: [
-                makeRow(icon: "list.number", custom: orderScroll),
-                makeRow(icon: "arrow.up.arrow.down", custom: buttonRow)
+                (makeRow(icon: "list.number", custom: orderScroll), 180),
+                (makeRow(icon: "arrow.up.arrow.down", title: "调整顺序", accessory: buttonRow), 36)
             ]),
             hint
         ])
@@ -443,29 +493,22 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         moveDownButton.action = #selector(moveQuotaDown)
         moveDownButton.translatesAutoresizingMaskIntoConstraints = false
 
-        permissionsButton.bezelStyle = .rounded
-        permissionsButton.target = self
-        permissionsButton.action = #selector(checkPermissions)
-        permissionsButton.translatesAutoresizingMaskIntoConstraints = false
-        quitButton.bezelStyle = .rounded
-        quitButton.target = self
-        quitButton.action = #selector(quitApp)
-        quitButton.contentTintColor = .systemRed
-        quitButton.translatesAutoresizingMaskIntoConstraints = false
-
-        orderScroll.borderType = .bezelBorder
+        orderScroll.borderType = .noBorder
+        orderScroll.backgroundColor = .clear
+        orderScroll.drawsBackground = false
         orderScroll.translatesAutoresizingMaskIntoConstraints = false
     }
 
     private func configureOrderTable() {
         orderTable.dataSource = self
         orderTable.delegate = self
-        orderTable.rowHeight = 24
+        orderTable.rowHeight = 26
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("quota"))
         column.title = ""
         orderTable.addTableColumn(column)
         orderTable.headerView = nil
         orderTable.allowsMultipleSelection = false
+        orderTable.backgroundColor = .clear
         orderScroll.documentView = orderTable
         orderScroll.hasVerticalScroller = true
     }
@@ -486,7 +529,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         spacingSlider.doubleValue = Double(Settings.dockIconSpacing)
         refreshValueLabels()
 
-        statusLabel.stringValue = "触控栏模式：\(TouchBarSetup.modeDescription)\n\(AppVersion.detailLine)"
+        statusFooterLabel.stringValue = "触控栏模式：\(TouchBarSetup.modeDescription)"
+        versionFooterLabel.stringValue = AppVersion.detailLine
     }
 
     private func refreshValueLabels() {
