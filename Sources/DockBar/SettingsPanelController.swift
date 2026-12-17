@@ -1,5 +1,37 @@
 import AppKit
 
+/// 运行时接入 macOS 26+ 系统玻璃材质（Liquid Glass）。
+/// 项目 SDK（15.x）低于玻璃 API 门控版本，编译期无 NSGlassEffectView，
+/// 直接写死旧材质会让面板在 macOS 26/27 上不是系统玻璃样式；
+/// 这里按类名动态创建 + KVC 设置 contentView（实测 glass 会自动把 contentView 撳满自身）。
+/// 旧系统无此类时回退窗口背景毛玻璃，样式退化为旧版但不破版。
+private enum GlassSurface {
+    static var available: Bool { NSClassFromString("NSGlassEffectView") != nil }
+
+    /// 整窗玻璃底：content 装入后自动填满宿主。
+    static func host(content: NSView) -> NSView {
+        if let glassType = NSClassFromString("NSGlassEffectView") as? NSView.Type {
+            let glass = glassType.init()
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.setValue(content, forKey: "contentView")
+            return glass
+        }
+        let effect = NSVisualEffectView()
+        effect.material = .windowBackground
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: effect.topAnchor),
+            content.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: effect.trailingAnchor)
+        ])
+        return effect
+    }
+}
+
 /// DockBar 设置面板：macOS 系统 Settings 侧边栏风（v2 精修）。
 /// 无内容区大标题（页面身份 = 侧边栏选中态）、侧边栏悬停态、
 /// 行高 36、分隔线内缩对齐文字、版本/状态收进侧边栏底部、退出为弱化红字行。
@@ -17,6 +49,9 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     private let showTrashSwitch = NSSwitch()
     private let showControlStripSwitch = NSSwitch()
     private let showQuotaSwitch = NSSwitch()
+    /// 额度页上的同名开关：NSSwitch 不能同时挂在两个父视图（会“被偷走”）,
+    /// 两页各一个实例，toggleChanged → reloadFromSettings 统一回填状态。
+    private let quotaPageSwitch = NSSwitch()
     private let showNowPlayingSwitch = NSSwitch()
 
     private let layoutStrip = TouchBarLayoutStripView()
@@ -69,13 +104,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
         let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
-        win.contentView = root
+        // 整窗 Liquid Glass 底（SDK 旧时回退毛玻璃材质）；root 变为玻璃的 contentView
+        let backdrop = GlassSurface.host(content: root)
 
-        // 侧边栏
-        let sidebar = NSVisualEffectView()
-        sidebar.material = .sidebar
-        sidebar.blendingMode = .behindWindow
-        sidebar.state = .active
+        // 侧边栏（透明浮层：整窗玻璃底下导航行直接浮在玻璃上，对齐 System Settings；
+        // 旧系统回退时为无背景普通视图，不破版）
+        let sidebar = NSView()
         sidebar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sidebar)
 
@@ -99,9 +133,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         }
 
         // 侧边栏底部 footer：状态 + 版本（成熟产品惯例位置）
-        let footerSeparator = NSView()
+        let footerSeparator = AppearanceAwareLine()
         footerSeparator.wantsLayer = true
-        footerSeparator.layer?.backgroundColor = NSColor.separatorColor.cgColor
         footerSeparator.translatesAutoresizingMaskIntoConstraints = false
         sidebar.addSubview(footerSeparator)
 
@@ -151,6 +184,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             tabView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
 
+        win.contentView = backdrop
+
         wireToggles()
         wireLayoutControls()
         configureOrderTable()
@@ -172,6 +207,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         var onSelect: (() -> Void)?
         var rowIndex: Int = -1
         private var isSelectedRow = false
+        private var isHovered = false
         private var accentColor: NSColor = .controlAccentColor
         private var tracking: NSTrackingArea?
         let iconView = NSImageView()
@@ -210,13 +246,29 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         }
 
         override func mouseEntered(with event: NSEvent) {
-            guard !isSelectedRow else { return }
-            layer?.backgroundColor = NSColor.black.withAlphaComponent(0.05).cgColor
+            isHovered = true
+            applyBackground()
         }
 
         override func mouseExited(with event: NSEvent) {
-            guard !isSelectedRow else { return }
-            layer?.backgroundColor = NSColor.clear.cgColor
+            isHovered = false
+            applyBackground()
+        }
+
+        /// 悬停/选中背景跟随外观刷新（含系统切深浅色时重算）
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyBackground()
+        }
+
+        private func applyBackground() {
+            if isSelectedRow {
+                layer?.backgroundColor = accentColor.cgColor
+            } else {
+                layer?.backgroundColor = isHovered
+                    ? NSColor.labelColor.withAlphaComponent(0.06).cgColor
+                    : NSColor.clear.cgColor
+            }
         }
 
         @objc private func clicked() { onSelect?() }
@@ -224,7 +276,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         func setSelected(_ selected: Bool, accent: NSColor) {
             isSelectedRow = selected
             accentColor = accent
-            layer?.backgroundColor = selected ? accent.cgColor : NSColor.clear.cgColor
+            applyBackground()
             titleLabel.textColor = selected ? .white : .labelColor
             iconView.contentTintColor = selected ? .white : .secondaryLabelColor
         }
@@ -286,14 +338,42 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return row
     }
 
+    /// layer 颜色跟随外观变化：cgColor 是一次性快照，设置窗口复用（window ?? makeWindow），
+    /// 系统切深浅色后不重绘就会白底白字/黑底黑字。
+    private final class AppearanceAwareCard: NSView {
+        override var wantsUpdateLayer: Bool { true }
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+        }
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+        override func updateLayer() {
+            layer?.cornerRadius = 10
+            layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+
+    private final class AppearanceAwareLine: NSView {
+        override var wantsUpdateLayer: Bool { true }
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+        }
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+        override func updateLayer() {
+            layer?.backgroundColor = NSColor.separatorColor.cgColor
+        }
+    }
+
     /// 行高 36；分隔线从文字起点开始（System Settings 细节）
     private func makeCard(rows: [(NSView, CGFloat)]) -> NSView {
-        let card = NSView()
-        card.wantsLayer = true
-        card.layer?.cornerRadius = 10
-        card.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor.separatorColor.cgColor
+        let card = AppearanceAwareCard()
         card.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView()
@@ -320,9 +400,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
             if i < rows.count - 1 {
                 let wrapper = NSView()
                 wrapper.translatesAutoresizingMaskIntoConstraints = false
-                let line = NSView()
+                let line = AppearanceAwareLine()
                 line.wantsLayer = true
-                line.layer?.backgroundColor = NSColor.separatorColor.cgColor
                 line.translatesAutoresizingMaskIntoConstraints = false
                 wrapper.addSubview(line)
                 stack.addArrangedSubview(wrapper)
@@ -426,6 +505,14 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
 
+        let orderRow = makeRow(icon: "list.number", custom: orderScroll)
+        // NSScrollView 无 intrinsic 宽度，水平 StackView 会把它压成 0 宽导致列表整块不可见：
+        // 显式撜满（扣除图标 18 + 间距 8），高度在 180 行高内留边距。
+        NSLayoutConstraint.activate([
+            orderScroll.widthAnchor.constraint(equalTo: orderRow.widthAnchor, constant: -26),
+            orderScroll.heightAnchor.constraint(equalToConstant: 168)
+        ])
+
         let buttonRow = NSStackView(views: [moveUpButton, moveDownButton])
         buttonRow.orientation = .horizontal
         buttonRow.spacing = 8
@@ -434,11 +521,11 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return page([
             sectionLabel("显示"),
             makeCard(rows: [
-                (makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: showQuotaSwitch), 36)
+                (makeRow(icon: "gauge", title: "显示平台额度（Magpie）", accessory: quotaPageSwitch), 36)
             ]),
             sectionLabel("平台顺序"),
             makeCard(rows: [
-                (makeRow(icon: "list.number", custom: orderScroll), 180),
+                (orderRow, 180),
                 (makeRow(icon: "arrow.up.arrow.down", title: "调整顺序", accessory: buttonRow), 36)
             ]),
             hint
@@ -449,7 +536,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
     private func wireToggles() {
         for sw in [enabledSwitch, runningOnlySwitch, hideFinderSwitch, showTrashSwitch,
-                   showControlStripSwitch, showQuotaSwitch, showNowPlayingSwitch] {
+                   showControlStripSwitch, showQuotaSwitch, quotaPageSwitch, showNowPlayingSwitch] {
             sw.target = self
             sw.action = #selector(toggleChanged(_:))
         }
@@ -459,6 +546,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         showTrashSwitch.tag = 4
         showControlStripSwitch.tag = 5
         showQuotaSwitch.tag = 6
+        quotaPageSwitch.tag = 6
         showNowPlayingSwitch.tag = 7
     }
 
@@ -523,6 +611,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         showTrashSwitch.state = Settings.showTrash ? .on : .off
         showControlStripSwitch.state = Settings.showControlStrip ? .on : .off
         showQuotaSwitch.state = Settings.showQuotaWidgets ? .on : .off
+        quotaPageSwitch.state = showQuotaSwitch.state
         showNowPlayingSwitch.state = Settings.showNowPlaying ? .on : .off
 
         layoutStrip.setWidgetWidth(CGFloat(Settings.quotaWidgetWidth))
@@ -635,8 +724,19 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         }()
         let plan = entry.plan.isEmpty ? "" : " · \(entry.plan)"
         let user = entry.user.isEmpty ? "" : " (\(entry.user))"
-        cell.textField = NSTextField(labelWithString: "\(entry.displayName)\(plan)\(user)")
-        cell.textField?.font = .systemFont(ofSize: 12)
+        // 代码创建的 NSTableCellView 不会自动挂 textField（IB 里才自动连线），
+        // 不 addSubview 行内容就是空壳，只有选中高亮胶囊可见。
+        let label = NSTextField(labelWithString: "\(entry.displayName)\(plan)\(user)")
+        label.font = .systemFont(ofSize: 12)
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        cell.textField = label
         return cell
     }
 

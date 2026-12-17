@@ -46,7 +46,9 @@ final class MagpieQuotaStore {
         queue.async {
             let now = Date()
             if !force, now.timeIntervalSince(self.lastFetchAt) < 5 {
-                let snap = self.cached
+                // 缓存命中也要按当前 Settings.quotaOrderKeys 重排：
+                // 设置面板改顺序后走 force:false 刷新，返回旧序会让 Touch Bar 排序“失效”。
+                let snap = Settings.orderedQuotaEntries(self.cached)
                 DispatchQueue.main.async { completion?(snap) }
                 return
             }
