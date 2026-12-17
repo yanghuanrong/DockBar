@@ -69,7 +69,7 @@ final class QuotaBoardWidget: NSObject, TouchBarWidget {
         stackView.orientation = .horizontal
         stackView.alignment = .centerY
         stackView.spacing = Metrics.spacing
-        stackView.edgeInsets = NSEdgeInsets(top: 0, left: 3, bottom: 0, right: 6)
+        stackView.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 6)
 
         scrollView.documentView = stackView
         scrollView.hasHorizontalScroller = false
@@ -81,9 +81,7 @@ final class QuotaBoardWidget: NSObject, TouchBarWidget {
         scrollView.autohidesScrollers = true
         scrollView.autoresizingMask = [.width, .height]
 
-        viewport.wantsLayer = true
-        viewport.layer?.cornerRadius = 8
-        viewport.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.20).cgColor
+        viewport.wantsLayer = false
         let width = boardWidth
         viewport.fixedWidth = width
         viewport.fixedHeight = Metrics.barHeight
@@ -163,10 +161,9 @@ private final class MagpieQuotaRingCell: NSView {
         super.init(frame: NSRect(x: 0, y: 0, width: cellWidth, height: Layout.height))
         wantsLayer = true
         layer?.cornerRadius = 7
-        let accent = Self.accentColor(for: entry.provider)
-        layer?.backgroundColor = accent.withAlphaComponent(0.16).cgColor
-        layer?.borderWidth = 1
-        layer?.borderColor = accent.withAlphaComponent(0.35).cgColor
+        // 键帽质感（D）：深灰底 + 顶部一丝玻璃高光，无边框；平台色只做环/文字点缀
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        layer?.borderWidth = 0
         allowedTouchTypes = [.direct]
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -393,8 +390,7 @@ private final class MagpieQuotaRingCell: NSView {
     }
 
     private func setPressed(_ pressed: Bool) {
-        let accent = Self.accentColor(for: entry.provider)
-        layer?.backgroundColor = accent.withAlphaComponent(pressed ? 0.28 : 0.16).cgColor
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(pressed ? 0.20 : 0.12).cgColor
     }
 
     override func mouseDown(with event: NSEvent) {
