@@ -125,7 +125,12 @@ enum Settings {
         if let measuredContentWidth {
             return measuredContentWidth
         }
-        // 未实测前的回退：略小于 FunctionRow 根宽，避免 item 总和超标被系统隐藏
+        // 启动早期用上次持久化的实测值，避免回退值偏大导致 item 总宽超标、最右侧 item 被系统隐藏（黑屏）
+        if let saved = defaults.object(forKey: "measuredContentWidth") as? Int, saved >= 500 {
+            measuredContentWidth = saved
+            return saved
+        }
+        // 无任何实测记录时的回退：略小于 FunctionRow 根宽
         return showControlStrip ? 820 : 1085
     }
 
@@ -133,7 +138,9 @@ enum Settings {
         let clamped = max(500, min(1100, width))
         guard measuredContentWidth != clamped else { return }
         measuredContentWidth = clamped
-        DebugLog.write("Settings.measuredContentWidth=\(clamped)")
+        // 持久化：下次启动直接用实测值，不经历「回退 820 → 溢出 → reconcile」的黑屏窗口
+        defaults.set(clamped, forKey: "measuredContentWidth")
+        DebugLog.write("Settings.measuredContentWidth=\(clamped) persisted")
     }
 
     /// Dock 图标间距（pt）；图标大小固定，不开放调整
@@ -164,10 +171,11 @@ enum Settings {
         }
     }
 
-    /// Dock 可视区宽度：吃满「总宽 − 额度 − 音乐」，留足 item 间距余量，避免末项被系统 hidden。
+    /// Dock 可视区宽度：吃满「总宽 − 组件」，右侧多留安全余量（esc 占位 + item 间距未计入，
+    /// 余量不足时最右侧 item 会被系统 hidden + 0×0，表现为黑屏不显示）。
     static var dockViewportWidth: Int {
         let widget = (showQuotaWidgets ? quotaWidgetWidth : 0) + (showNowPlaying ? nowPlayingWidgetWidth : 0)
-        return max(dockMinWidth, touchBarContentWidth - widget - 16)
+        return max(dockMinWidth, touchBarContentWidth - widget - 24)
     }
 
     /// 额度平台显示顺序（MagpieQuotaEntry.key）；未出现的新平台追加在末尾。

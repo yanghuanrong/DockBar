@@ -23,6 +23,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     /// 避免 reconcileWidth → present → 再 reconcile 的反馈环
     private var suppressWidthReconcile = false
+    private var lastIntegrityRepairAt = Date.distantPast
 
     private let trayID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.tray")
     private let dockID = NSTouchBarItem.Identifier("com.yanghuanrong.dockbar.dock")
@@ -327,6 +328,63 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.reconcileWidthToMeasuredAppRegion(reason: "\(reason)-delayed")
         }
+        // 黑屏自检：present 后系统偶尔把右侧 item 容器 hidden / 清 0，发现即修复
+        scheduleIntegrityCheck(reason: reason)
+    }
+
+    /// 检查所有 widget 与 Dock 链路的容器是否被系统隐藏 / 清零；发现异常则强制重挂（8s 冷却防循环）。
+    private func scheduleIntegrityCheck(reason: String) {
+        for delay in [0.4, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.verifyItemsIntegrity(reason: "\(reason)-check\(Int(delay * 10))")
+            }
+        }
+    }
+
+    private func verifyItemsIntegrity(reason: String) {
+        guard TouchBarBridge.isAvailable, Settings.enabled, mode == .dock, touchBar.isVisible else { return }
+
+        var violations: [String] = []
+        for widget in widgetHost.widgets where widget.isEnabled {
+            guard let view = widget.contentView else { continue }
+            // 视图不在窗口里，或祖先容器被 hidden / 宽度归零 → 黑屏
+            if view.window == nil {
+                violations.append("\(widget.widgetKey):off-window")
+                continue
+            }
+            var current: NSView? = view
+            var depth = 0
+            while let node = current, depth < 8 {
+                if String(describing: type(of: node)).contains("ItemContainer"),
+                   node.isHidden || node.frame.width < 1 {
+                    violations.append("\(widget.widgetKey):container-hidden")
+                    break
+                }
+                current = node.superview
+                depth += 1
+            }
+        }
+        // Dock 链路同检
+        var node: NSView? = dockViewport
+        var depth = 0
+        while let current = node, depth < 8 {
+            if String(describing: type(of: current)).contains("ItemContainer"),
+               current.isHidden || current.frame.width < 1 {
+                violations.append("dock:container-hidden")
+                break
+            }
+            node = current.superview
+            depth += 1
+        }
+
+        guard !violations.isEmpty else { return }
+        DebugLog.write("integrity reason=\(reason) violations=\(violations.joined(separator: ",")) -> repair")
+        guard Date().timeIntervalSince(lastIntegrityRepairAt) > 8 else {
+            DebugLog.write("integrity repair skipped (cooldown)")
+            return
+        }
+        lastIntegrityRepairAt = Date()
+        presentDock(forceDismiss: true)
     }
 
     private func reconcileWidthToMeasuredAppRegion(reason: String) {
@@ -381,6 +439,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private func keepAlive() {
         guard Settings.enabled, TouchBarBridge.isAvailable else { return }
         if Date().timeIntervalSince(lastInteractionAt) < 1.5 { return }
+        verifyItemsIntegrity(reason: "keepalive-probe")
         presentNow(reason: "keepalive")
     }
 

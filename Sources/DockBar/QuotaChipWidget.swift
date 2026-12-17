@@ -25,6 +25,7 @@ final class QuotaBoardWidget: NSObject, TouchBarWidget {
 
     var id: NSTouchBarItem.Identifier { itemID }
     var isEnabled: Bool { Settings.showQuotaWidgets }
+    var contentView: NSView? { viewport }
 
     init(store: MagpieQuotaStore = .shared) {
         self.store = store

@@ -12,10 +12,13 @@ protocol TouchBarWidget: AnyObject {
     /// 仅按 Settings 重排宽度；默认等同 reload。
     func applyLayout()
     func makeItem() -> NSTouchBarItem
+    /// item 的内容视图，供黑屏自检走父视图链检查容器状态；无法提供时返回 nil（跳过检查）。
+    var contentView: NSView? { get }
 }
 
 extension TouchBarWidget {
     func applyLayout() { reload() }
+    var contentView: NSView? { nil }
 
     /// 默认从 identifier 末段推导，避免每个实现都重复声明。
     var widgetKey: String {
