@@ -87,7 +87,8 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private var actionWindows: [DockAppMenu.WindowItem] = []
     private lazy var widgetHost: WidgetHost = {
         let host = WidgetHost(widgets: [
-            QuotaBoardWidget()
+            QuotaBoardWidget(),
+            NowPlayingWidget()
         ])
         host.onStripNeedsUpdate = { [weak self] in
             guard let self, self.isStarted, Settings.enabled, self.mode == .dock else { return }
@@ -153,6 +154,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     func reloadWidgets() {
         widgetHost.reloadSettings()
+    }
+
+    /// 注册的 widget key（供设置面板构建排序 UI）。
+    func widgetKeys() -> [String] {
+        widgetHost.registeredWidgetKeys()
     }
 
     /// 只改额度/Dock 宽度：更新 intrinsic，不 dismiss（避免拖动时黑屏）。
@@ -258,7 +264,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func dockIdentifiers() -> [NSTouchBarItem.Identifier] {
-        widgetHost.leadingIdentifiers() + [dockID]
+        widgetHost.leadingIdentifiers() + [dockID] + widgetHost.trailingIdentifiers()
     }
 
     private func presentDock(forceDismiss: Bool) {
