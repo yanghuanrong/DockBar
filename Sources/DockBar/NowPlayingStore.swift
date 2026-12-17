@@ -31,6 +31,9 @@ final class NowPlayingStore {
     private var shouldRun = false
     private var state: [String: Any] = [:]
     private var lastArtworkData: Data?
+    /// 进度单调平滑：同一首歌内只进不退，吸收播放器在 play/pause 切换瞬间的异常回退上报
+    private var currentSongID: String?
+    private var smoothedElapsed = 0.0
     private var lastTrackFingerprint = ""
     /// 管道读取按块到达，块边界与换行不对齐；先缓冲，按完整行解析
     private var lineBuffer = Data()
@@ -86,6 +89,8 @@ final class NowPlayingStore {
         process = nil
         state = [:]
         lastArtworkData = nil
+        currentSongID = nil
+        smoothedElapsed = 0
         lineBuffer = Data()
         lastTrackFingerprint = ""
         if track != nil {
@@ -222,18 +227,37 @@ final class NowPlayingStore {
             artwork = NSImage(data: data)
         }
 
+        let playingNow = (state["playing"] as? Bool) ?? track?.playing ?? false
+        let timestampDate = (state["timestamp"] as? String).flatMap { Self.iso8601.date(from: $0) }
+        let rate = (state["playbackRate"] as? NSNumber)?.doubleValue ?? track?.playbackRate ?? 1.0
+        let songID = (state["uniqueIdentifier"] as? String) ?? rawTitle
+
+        var estimate = (state["elapsedTime"] as? NSNumber)?.doubleValue ?? track?.elapsedTime ?? 0
+        if playingNow, let timestampDate {
+            estimate += Date().timeIntervalSince(timestampDate) * rate
+        }
+        // 单调钳制：同一首歌进度只进不退。播放器在 play/pause 切换瞬间常上报
+        // elapsedTime≈0 的异常值（网页播放器尤甚），直接采纳会让光墙跳跃闪动；
+        // 切歌（songID 变化）时正常归零。代价：手动倒退 seek 会被忽略到追上为止。
+        if songID == currentSongID {
+            estimate = max(estimate, smoothedElapsed)
+        } else {
+            currentSongID = songID
+        }
+        smoothedElapsed = max(0, estimate)
+
         let next = Track(
             title: rawTitle,
             artist: state["artist"] as? String ?? "",
             album: state["album"] as? String ?? "",
-            playing: (state["playing"] as? Bool) ?? track?.playing ?? false,
+            playing: playingNow,
             bundleIdentifier: state["bundleIdentifier"] as? String ?? "",
             supportedCommands: commands,
             artwork: artwork,
-            elapsedTime: (state["elapsedTime"] as? NSNumber)?.doubleValue ?? track?.elapsedTime ?? 0,
+            elapsedTime: smoothedElapsed,
             duration: (state["duration"] as? NSNumber)?.doubleValue ?? 0,
-            playbackRate: (state["playbackRate"] as? NSNumber)?.doubleValue ?? 1.0,
-            timestamp: (state["timestamp"] as? String).flatMap { Self.iso8601.date(from: $0) }
+            playbackRate: rate,
+            timestamp: timestampDate
         )
         track = next
         let fingerprint = "\(next.title)|\(next.artist)|\(next.playing)|\(next.artwork != nil)"
