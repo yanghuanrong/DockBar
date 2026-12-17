@@ -8,9 +8,13 @@ enum SettingsKey {
     static let showControlStrip = "showControlStrip"
     static let maxVisibleApps = "maxVisibleApps" // 旧键，仅迁移用
     static let showQuotaWidgets = "showQuotaWidgets"
+    static let showNowPlaying = "showNowPlaying"
     static let dockIconSpacing = "dockIconSpacing"
     static let quotaWidgetWidth = "quotaWidgetWidth"
+    static let nowPlayingWidgetWidth = "nowPlayingWidgetWidth"
     static let quotaOrderKeys = "quotaOrderKeys"
+    static let widgetOrderKeys = "widgetOrderKeys"
+    static let widgetSides = "widgetSides"
 }
 
 enum Settings {
@@ -21,6 +25,8 @@ enum Settings {
     static let dockIconPointSize: CGFloat = 24
     static let dockIconSpacingRange = 0 ... 12
     static let quotaWidgetWidthRange = 100 ... 420
+    static let nowPlayingWidgetWidthRange = 110 ... 300
+    static let nowPlayingWidgetDefaultWidth = 130
     /// Dock 吃满剩余宽度时的下限，避免被额度区挤没
     static let dockMinWidth = 160
 
@@ -35,7 +41,9 @@ enum Settings {
             SettingsKey.showTrash: true,
             SettingsKey.showControlStrip: true,
             SettingsKey.maxVisibleApps: 10,
-            SettingsKey.showQuotaWidgets: true
+            SettingsKey.showQuotaWidgets: true,
+            SettingsKey.showNowPlaying: false,
+            SettingsKey.nowPlayingWidgetWidth: Settings.nowPlayingWidgetDefaultWidth
         ])
         migrateFromLegacyTouchBarDefaultsIfNeeded()
         // 撤销此前为排黑屏而强制关掉控制条的一次性标记，恢复默认显示
@@ -94,6 +102,24 @@ enum Settings {
         set { defaults.set(newValue, forKey: SettingsKey.showQuotaWidgets) }
     }
 
+    /// Dock 左侧显示正在播放（音乐）组件；默认关，需要系统 Now Playing 通道可用
+    static var showNowPlaying: Bool {
+        get { defaults.bool(forKey: SettingsKey.showNowPlaying) }
+        set { defaults.set(newValue, forKey: SettingsKey.showNowPlaying) }
+    }
+
+    /// 音乐组件轨道宽度（pt）
+    static var nowPlayingWidgetWidth: Int {
+        get {
+            let value = defaults.object(forKey: SettingsKey.nowPlayingWidgetWidth) as? Int
+                ?? defaults.integer(forKey: SettingsKey.nowPlayingWidgetWidth)
+            return clampNowPlayingWidth(value == 0 ? nowPlayingWidgetDefaultWidth : value)
+        }
+        set {
+            defaults.set(clampNowPlayingWidth(newValue), forKey: SettingsKey.nowPlayingWidgetWidth)
+        }
+    }
+
     /// 自定义区域总宽（额度+Dock）。优先用实测；否则用偏大的经验值顶满到 Control Strip 前的 `<`。
     static var touchBarContentWidth: Int {
         if let measuredContentWidth {
@@ -138,9 +164,9 @@ enum Settings {
         }
     }
 
-    /// Dock 可视区宽度：吃满「总宽 − 额度」，留足 item 间距余量，避免末项被系统 hidden。
+    /// Dock 可视区宽度：吃满「总宽 − 额度 − 音乐」，留足 item 间距余量，避免末项被系统 hidden。
     static var dockViewportWidth: Int {
-        let widget = showQuotaWidgets ? quotaWidgetWidth : 0
+        let widget = (showQuotaWidgets ? quotaWidgetWidth : 0) + (showNowPlaying ? nowPlayingWidgetWidth : 0)
         return max(dockMinWidth, touchBarContentWidth - widget - 16)
     }
 
@@ -151,8 +177,7 @@ enum Settings {
     }
 
     /// 按用户保存的顺序排列；未知 key 保持传入相对顺序接在后面。
-    static func orderedQuotaEntries(_ entries: [MagpieQuotaEntry]) -> [MagpieQuotaEntry] {
-        guard !entries.isEmpty else { return [] }
+    static func orderedQuotaEntries(_ entries: [MagpieQuotaEntry]) -> [MagpieQuotaEntry] {        guard !entries.isEmpty else { return [] }
         let order = quotaOrderKeys
         guard !order.isEmpty else { return entries }
 
@@ -184,6 +209,50 @@ enum Settings {
         )
         let upper = min(quotaWidgetWidthRange.upperBound, maxWidget)
         return Swift.min(Swift.max(value, quotaWidgetWidthRange.lowerBound), upper)
+    }
+
+    private static func clampNowPlayingWidth(_ value: Int) -> Int {
+        Swift.min(Swift.max(value, nowPlayingWidgetWidthRange.lowerBound), nowPlayingWidgetWidthRange.upperBound)
+    }
+
+    // MARK: - Widget 排序与左右位置
+
+    /// 组件展示顺序（widget key 列表）；未出现的新组件追加在末尾。
+    static var widgetOrderKeys: [String] {
+        get { defaults.stringArray(forKey: SettingsKey.widgetOrderKeys) ?? [] }
+        set { defaults.set(newValue, forKey: SettingsKey.widgetOrderKeys) }
+    }
+
+    /// 组件位置："left"（Dock 左侧）/ "right"（Dock 右侧、系统控制条前）。默认全左。
+    static func widgetSide(for key: String) -> String {
+        let sides = defaults.dictionary(forKey: SettingsKey.widgetSides) as? [String: String]
+        return sides?[key] ?? "left"
+    }
+
+    static func setWidgetSide(_ side: String, for key: String) {
+        var sides = (defaults.dictionary(forKey: SettingsKey.widgetSides) as? [String: String]) ?? [:]
+        sides[key] = side
+        defaults.set(sides, forKey: SettingsKey.widgetSides)
+    }
+
+    /// 排除用户列表里的未知 key 后，按保存顺序返回；未记录过的 key 按传入相对顺序接尾。
+    static func orderedWidgetKeys(_ registered: [String]) -> [String] {
+        let saved = widgetOrderKeys
+        guard !saved.isEmpty else { return registered }
+        var result: [String] = []
+        var seen = Set<String>()
+        for key in saved where registered.contains(key) && !seen.contains(key) {
+            result.append(key)
+            seen.insert(key)
+        }
+        for key in registered where !seen.contains(key) {
+            result.append(key)
+        }
+        return result
+    }
+
+    static func saveWidgetOrder(_ keys: [String]) {
+        widgetOrderKeys = keys
     }
 }
 
