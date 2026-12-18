@@ -30,9 +30,13 @@ enum AppSwitcher {
                 let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                     .filter { $0.activationPolicy == .regular }
                 if let app = running.first, app.isActive {
-                    let ok = app.hide()
-                    DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
-                    return ok
+                    // 窗口全部最小化/收起时不隐藏，落到下方恢复路径（对齐系统 Dock 行为）
+                    if hasVisibleWindow(pid: app.processIdentifier) {
+                        let ok = app.hide()
+                        DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
+                        return ok
+                    }
+                    DebugLog.write("AppSwitcher.skip-hide no-visible-window id=\(bundleID)")
                 }
             }
             if let bundleID = tile.bundleID, !bundleID.isEmpty {
@@ -108,6 +112,19 @@ enum AppSwitcher {
 
         // 跨桌面必须先切 Space，不能先 SE（会把焦点留在当前桌面）
         queue.async {
+            // 无辅助功能权限且窗口全部不可见（最小化/Cmd+W 收起）时：
+            // SE/AppleScript activate/reopen 都唤不回窗口（微信对 reopen 无响应），
+            // 直接走 LaunchServices reopen —— 系统 Dock 点图标的等价语义，无需任何权限
+            if !AXIsProcessTrusted() {
+                let candidates = normalWindows(of: pid)
+                if !candidates.isEmpty && !candidates.contains(where: { isWindowOnscreen($0) }) {
+                    DebugLog.write("AppSwitcher.restore-via-LS pid=\(pid) id=\(bundleIdentifier)")
+                    if let url {
+                        _ = openURL(url)
+                        return
+                    }
+                }
+            }
             let raised = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
             DebugLog.write("AppSwitcher.raiseAcrossSpaces pid=\(pid) ok=\(raised)")
             if raised { return }
@@ -145,6 +162,7 @@ enum AppSwitcher {
             return restored && frontmostBundleID() == bundleID
         }
 
+        var restoreAttempted = false
         for item in candidates.prefix(8) {
             if isSuperseded(serial) { return true }
 
@@ -170,25 +188,35 @@ enum AppSwitcher {
             let okFront = SkyLightBridge.makeFront(pid: pid, window: wid)
             DebugLog.write("AppSwitcher.makeFront wid=\(wid) spaces=\(targetSpaces) ok=\(okFront)")
             guard okFront else { continue }
-            var restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
-            if AXIsProcessTrusted() && hasMinimizedWindow(pid: pid) {
-                _ = reopenApplication(bundleIdentifier: bundleID)
-                restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false) || restored
-            } else if !AXIsProcessTrusted() && !restored {
-                _ = reopenApplication(bundleIdentifier: bundleID)
+            // 还原脚本是 App 级的（对整个 App 的窗口生效），只需为首个候选跑一次
+            var restored = false
+            if !restoreAttempted {
+                restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
+                if AXIsProcessTrusted() && hasMinimizedWindow(pid: pid) {
+                    _ = reopenApplication(bundleIdentifier: bundleID)
+                    restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false) || restored
+                } else if !AXIsProcessTrusted() && !restored {
+                    _ = reopenApplication(bundleIdentifier: bundleID)
+                }
+                restoreAttempted = true
             }
 
             // 3) 校验：前台对 +（有目标桌面时）该屏当前桌面要对
             //    有 AX 时可确认窗口已取消最小化；无 AX 时只能尽力 deminimize/reopen
+            // 无 AX 时还原手段有限，缩短校验等待；有 AX 时保留动画余量
+            let verifyTimeout: TimeInterval = AXIsProcessTrusted() ? 1.5 : 0.4
             let started = Date()
-            while Date().timeIntervalSince(started) < 1.5 {
+            while Date().timeIntervalSince(started) < verifyTimeout {
                 if isSuperseded(serial) { return true }
                 let frontOK = frontmostBundleID() == bundleID
                 let spaceOK: Bool = {
                     guard let target = targetSpaces.first else { return true }
                     return SkyLightBridge.currentSpace(onDisplayContaining: target) == target
                 }()
-                let visibleOK = AXIsProcessTrusted() ? !hasMinimizedWindow(pid: pid) : true
+                // 目标窗口自身的 onscreen 判定（无需权限）：
+                // 最小化 / 被收起（orderOut）/ 在其他桌面 都算不可见；
+                // 只看本窗口，避免 App 的隐藏 helper 窗口被误当成「已唤起」
+                let visibleOK = isWindowOnscreen(wid)
                 if frontOK && spaceOK && visibleOK {
                     DebugLog.write(
                         "AppSwitcher.raised front=\(frontmostBundleID() ?? "?") space=\(targetSpaces.first.map(String.init) ?? "-") restored=\(restored)"
@@ -198,7 +226,8 @@ enum AppSwitcher {
                 Thread.sleep(forTimeInterval: 0.05)
             }
 
-            // 前台对了也算阶段性成功（桌面动画可能慢）；有 AX 时仍要求已还原
+            // 前台对了也算阶段性成功（桌面动画可能慢）；但窗口仍不可见不算成功，
+            // 交由兜底链路（reopen / openURL）恢复，避免「前台了却没窗口」的假成功
             if frontmostBundleID() == bundleID {
                 _ = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
                 if let target = targetSpaces.first {
@@ -206,10 +235,10 @@ enum AppSwitcher {
                     Thread.sleep(forTimeInterval: 0.25)
                     _ = SkyLightBridge.makeFront(pid: pid, window: wid)
                 }
-                if AXIsProcessTrusted() {
-                    return !hasMinimizedWindow(pid: pid)
-                }
-                return true
+                if isWindowOnscreen(wid) { return true }
+                DebugLog.write("AppSwitcher.front-but-invisible pid=\(pid) id=\(bundleID) → fallback")
+                if !AXIsProcessTrusted() { warnIfAccessibilityMissing() }
+                return false
             }
         }
         return false
@@ -354,6 +383,22 @@ enum AppSwitcher {
         return false
     }
 
+    /// 指定窗口当前是否在屏上可见（无需任何权限；最小化/被收起的窗口不算）。
+    private static func isWindowOnscreen(_ windowID: CGWindowID) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { ($0[kCGWindowNumber as String] as? CGWindowID) == windowID }
+    }
+
+    /// App 当前在任一屏幕上有可见的常规窗口（无需任何权限；最小化/被收起的窗口不算）。
+    private static func hasVisibleWindow(pid: pid_t) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.contains { info in
+            info[kCGWindowOwnerPID as String] as? pid_t == pid
+                && info[kCGWindowLayer as String] as? Int == 0
+                && (info[kCGWindowAlpha as String] as? Double ?? 1) > 0
+        }
+    }
+
     private static func normalWindows(of pid: pid_t) -> [CGWindowID] {
         let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { info in
@@ -411,7 +456,7 @@ enum AppSwitcher {
 
     // MARK: - Permissions / fallbacks
 
-    private static let axWarnKey = "didWarnMissingAccessibility"
+    private static var didWarnAccessibilityThisRun = false
 
     /// 只静默检查，绝不在启动时弹出系统「辅助功能」对话框。
     /// （每次 ad-hoc 重签会换代码签名，系统弹窗也不会真正记住勾选。）
@@ -426,20 +471,23 @@ enum AppSwitcher {
         _ = AXIsProcessTrustedWithOptions(opts)
     }
 
-    /// 还原最小化失败时提示一次（自定义 Alert，不是系统 TCC 弹窗）。
+    /// 还原最小化/收起失败时提醒（每次进程启动最多一次；自定义 Alert，不是系统 TCC 弹窗）。
     static func warnIfAccessibilityMissing() {
         guard !AXIsProcessTrusted() else { return }
-        if UserDefaults.standard.bool(forKey: axWarnKey) { return }
-        UserDefaults.standard.set(true, forKey: axWarnKey)
+        guard !didWarnAccessibilityThisRun else { return }
+        didWarnAccessibilityThisRun = true
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "需要辅助功能权限"
             alert.informativeText = """
-            恢复最小化窗口需要「辅助功能」。
+            恢复最小化/收起的窗口需要「辅助功能」。
 
-            请到 系统设置 → 隐私与安全性 → 辅助功能
-            勾选 /Applications/DockBar.app。
-            若列表有多个 DockBar，删掉旧项后重新勾选一次。
+            请到 系统设置 → 隐私与安全性 → 辅助功能：
+            1. 若列表已有 DockBar，先删除（减号）——重新编译后签名变化会让旧勾选静默失效；
+            2. 点「+」添加 /Applications/DockBar.app 并开启。
+
+            （本次未授权时，点击会走系统 Dock 同等的 LaunchServices 路径，
+            仍能唤回窗口，只是多花约 1 秒。）
             """
             alert.alertStyle = .warning
             alert.addButton(withTitle: "打开设置")
