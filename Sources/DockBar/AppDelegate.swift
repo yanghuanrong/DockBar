@@ -1,8 +1,9 @@
 import AppKit
 import ApplicationServices
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private weak var statusToggleItem: NSMenuItem?
     private let dock = DockBarController()
     private lazy var settingsPanel = SettingsPanelController(dock: dock)
 
@@ -106,12 +107,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 accessibilityDescription: "DockBar"
             )
             button.image?.isTemplate = true
-            button.target = self
-            button.action = #selector(showSettings)
         }
-        // 不再挂菜单；点击直接打开设置面板
-        item.menu = nil
+        // 菜单栏快捷入口：隐藏/显示 Dock、设置、退出
+        // （此前为简化被整条移除，导致菜单栏无法隐藏 DockBar；恢复精简菜单）
+        let menu = NSMenu()
+        let toggle = NSMenuItem(title: "隐藏 Dock", action: #selector(toggleDockFromMenu), keyEquivalent: "h")
+        toggle.target = self
+        menu.addItem(toggle)
+        statusToggleItem = toggle
+        let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "退出 DockBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+        menu.delegate = self
+        item.menu = menu
         statusItem = item
+    }
+
+    /// 菜单弹出前同步开关文案（设置面板/菜单栏两侧改的都能反映）
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        statusToggleItem?.title = Settings.enabled ? "隐藏 Dock" : "显示 Dock"
+    }
+
+    @objc private func toggleDockFromMenu() {
+        let next = !Settings.enabled
+        Settings.enabled = next
+        dock.setEnabled(next)
+        DebugLog.write("menubar.toggleDock enabled=\(next)")
     }
 
     @objc private func showSettings() {
