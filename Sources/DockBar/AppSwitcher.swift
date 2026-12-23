@@ -75,6 +75,7 @@ enum AppSwitcher {
                     Thread.sleep(forTimeInterval: 0.25)
                 }
                 _ = SkyLightBridge.makeFront(pid: pid, window: windowID)
+                _ = raiseViaAX(pid: pid, window: windowID)
                 _ = deminimizeWindows(pid: pid, bundleID: bundleIdentifier, bringFront: false)
             } else {
                 _ = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
@@ -159,7 +160,9 @@ enum AppSwitcher {
         )
         guard !candidates.isEmpty else {
             let restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: true)
-            return restored && frontmostBundleID() == bundleID
+            // 仅有「前台 + App 身份」不够：窗口全关（非最小化）时图标会亮但无窗口，
+            // 必须要求确有可见窗口，否则交给 fallback（reopen / LaunchServices）恢复
+            return restored && frontmostBundleID() == bundleID && hasVisibleWindow(pid: pid)
         }
 
         var restoreAttempted = false
@@ -186,8 +189,11 @@ enum AppSwitcher {
 
             // 2) 聚焦窗口，并再清一次最小化（切 Space 后状态可能仍粘着）
             let okFront = SkyLightBridge.makeFront(pid: pid, window: wid)
-            DebugLog.write("AppSwitcher.makeFront wid=\(wid) spaces=\(targetSpaces) ok=\(okFront)")
-            guard okFront else { continue }
+            // SkyLight 私有事件在部分系统上只激活 App、不抬窗口 z-order，
+            // 再用 AX raise 把目标窗口明确抬到最前（有辅助功能权限时）
+            let axRaised = raiseViaAX(pid: pid, window: wid)
+            DebugLog.write("AppSwitcher.makeFront wid=\(wid) spaces=\(targetSpaces) ok=\(okFront) axRaise=\(axRaised)")
+            guard okFront || axRaised else { continue }
             // 还原脚本是 App 级的（对整个 App 的窗口生效），只需为首个候选跑一次
             var restored = false
             if !restoreAttempted {
@@ -234,6 +240,7 @@ enum AppSwitcher {
                     _ = SkyLightBridge.switchToSpace(target)
                     Thread.sleep(forTimeInterval: 0.25)
                     _ = SkyLightBridge.makeFront(pid: pid, window: wid)
+                    _ = raiseViaAX(pid: pid, window: wid)
                 }
                 if isWindowOnscreen(wid) { return true }
                 DebugLog.write("AppSwitcher.front-but-invisible pid=\(pid) id=\(bundleID) → fallback")
@@ -362,8 +369,11 @@ enum AppSwitcher {
             DebugLog.write("AppSwitcher.reopen error=\(error)")
             return false
         }
-        DebugLog.write("AppSwitcher.reopen ok id=\(bundleIdentifier)")
-        return true
+        // reopen 无脚本报错不等于窗口已出现，等窗口真正上屏才算成功
+        let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.6) } ?? false
+        DebugLog.write("AppSwitcher.reopen ok id=\(bundleIdentifier) visible=\(visible)")
+        return visible
     }
 
     private static func hasMinimizedWindow(pid: pid_t) -> Bool {
@@ -387,6 +397,22 @@ enum AppSwitcher {
     private static func isWindowOnscreen(_ windowID: CGWindowID) -> Bool {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.contains { ($0[kCGWindowNumber as String] as? CGWindowID) == windowID }
+    }
+
+    /// 等待 App 出现可见常规窗口（给 reopen / LaunchServices 建窗留时间）。
+    private static func waitForVisibleWindow(pid: pid_t, timeout: TimeInterval) -> Bool {
+        let started = Date()
+        while Date().timeIntervalSince(started) < timeout {
+            if hasVisibleWindow(pid: pid) { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return hasVisibleWindow(pid: pid)
+    }
+
+    private static func regularAppPid(bundleIdentifier: String) -> pid_t? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
+            .first { $0.activationPolicy == .regular }?
+            .processIdentifier
     }
 
     /// App 当前在任一屏幕上有可见的常规窗口（无需任何权限；最小化/被收起的窗口不算）。
@@ -430,6 +456,22 @@ enum AppSwitcher {
             }
         }
         return nil
+    }
+
+    /// AX 层把指定窗口抬到最前并设为焦点窗口。
+    /// `SkyLightBridge.makeFront` 只保证 App 成为前台，窗口 z-order 需 AX raise 兜底。
+    @discardableResult
+    private static func raiseViaAX(pid: pid_t, window: CGWindowID) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.8)
+        AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        guard let element = axWindow(pid: pid, window: window) else { return false }
+        AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
+        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        return raised
     }
 
     private static func containingWindow(of element: AXUIElement) -> AXUIElement? {
@@ -538,8 +580,11 @@ enum AppSwitcher {
         }
         let returned = result?.stringValue ?? "?"
         let ok = returned == bundleIdentifier
-        DebugLog.write("AppSwitcher.SystemEvents returned=\(returned) ok=\(ok)")
-        return ok
+        // 只校验 frontmost 会把「已聚焦但无窗口」当成功，导致后续 reopen/openURL 不执行
+        let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.3) } ?? false
+        DebugLog.write("AppSwitcher.SystemEvents returned=\(returned) ok=\(ok) visible=\(visible)")
+        return ok && visible
     }
 
     @discardableResult
@@ -569,8 +614,10 @@ enum AppSwitcher {
         }
         let returned = result?.stringValue ?? "?"
         let ok = returned == bundleIdentifier
-        DebugLog.write("AppSwitcher.app.id returned=\(returned) ok=\(ok)")
-        return ok
+        let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.3) } ?? false
+        DebugLog.write("AppSwitcher.app.id returned=\(returned) ok=\(ok) visible=\(visible)")
+        return ok && visible
     }
 
     private static func escape(_ value: String) -> String {
