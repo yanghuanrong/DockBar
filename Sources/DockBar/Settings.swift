@@ -178,6 +178,12 @@ enum Settings {
         return max(dockMinWidth, touchBarContentWidth - widget - 24)
     }
 
+    /// 长按二级操作条可视区宽度：操作条独占整条自定义区（不显示左右小部件），
+    /// 直接吃满总宽（仅保留 esc 占位安全余量），不扣除小部件宽度。
+    static var actionsViewportWidth: Int {
+        max(dockMinWidth, touchBarContentWidth - 24)
+    }
+
     /// 额度平台显示顺序（MagpieQuotaEntry.key）；未出现的新平台追加在末尾。
     static var quotaOrderKeys: [String] {
         get { defaults.stringArray(forKey: SettingsKey.quotaOrderKeys) ?? [] }

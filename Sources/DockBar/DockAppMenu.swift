@@ -21,6 +21,7 @@ enum DockAppMenu {
 
         if AXIsProcessTrusted() {
             let axApp = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(axApp, 0.25)
             var value: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success {
                 for element in (value as? [AXUIElement]) ?? [] {
@@ -84,6 +85,7 @@ enum DockAppMenu {
         let pid = app.processIdentifier
         if AXIsProcessTrusted() {
             let axApp = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(axApp, 0.25)
             var value: CFTypeRef?
             if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success {
                 for element in (value as? [AXUIElement]) ?? [] {

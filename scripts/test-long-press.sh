@@ -3,13 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-LOG="build/dockbar-debug.log"
+LOG="$HOME/Library/Application Support/DockBar/dockbar-debug.log"
 APP="/Applications/DockBar.app"
 
 ./scripts/build.sh
 pkill -x DockBar 2>/dev/null || true
 rm -rf "$APP"
 cp -R build/DockBar.app "$APP"
+mkdir -p "$(dirname "$LOG")"
 : > "$LOG"
 open "$APP"
 sleep 2
@@ -54,10 +55,18 @@ if [[ "${VIEWS:-0}" -lt 2 ]]; then
   exit 1
 fi
 
+ACTIONS_VIEW=$(echo "$DONE" | grep -oE 'actionsView=[0-9]+' | head -1 | cut -d= -f2)
+ACTIONS_CONTENT=$(echo "$DONE" | grep -oE 'actionsContent=[0-9]+' | head -1 | cut -d= -f2)
+DOCK_VIEW=$(echo "$DONE" | grep -oE 'dockView=[0-9]+' | head -1 | cut -d= -f2)
+if [[ "${ACTIONS_VIEW:-0}" -lt 700 ]]; then
+  echo "FAIL: 二级操作条视口过窄 actionsView=${ACTIONS_VIEW:-0} dockView=${DOCK_VIEW:-0}（应吃满整条自定义区）"
+  exit 1
+fi
+
 if ! grep -q "presentNow reason=actions" "$LOG"; then
   echo "FAIL: 未 present actions 条"
   exit 1
 fi
 
-echo "PASS: long-press actions strip ok actionViews=$VIEWS"
+echo "PASS: long-press actions strip ok actionViews=$VIEWS actionsView=$ACTIONS_VIEW actionsContent=$ACTIONS_CONTENT dockView=$DOCK_VIEW"
 exit 0

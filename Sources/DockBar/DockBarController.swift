@@ -77,6 +77,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private var keepAliveTimer: Timer?
     private var badgeTimer: Timer?
     private var refreshWorkItem: DispatchWorkItem?
+    private var appActivateWorkItem: DispatchWorkItem?
+    private let badgeQueue = DispatchQueue(label: "com.yanghuanrong.dockbar.badges", qos: .utility)
+    private var isPollingBadges = false
     private var isStarted = false
     private var lastInteractionAt = Date.distantPast
     private var lastBadgeFingerprint = ""
@@ -136,6 +139,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         bounceTimer?.invalidate()
         bounceTimer = nil
         refreshWorkItem?.cancel()
+        appActivateWorkItem?.cancel()
         stopObserving()
         widgetHost.stop()
         dismiss()
@@ -166,7 +170,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     func applyWidthsFromSettings(present: Bool) {
         widgetHost.applyLayout()
         applyDockViewport(contentWidth: measuredDockContentWidth())
-        touchBar.defaultItemIdentifiers = dockIdentifiers()
+        if mode == .actions {
+            applyActionsViewport(resetScroll: false)
+        } else {
+            touchBar.defaultItemIdentifiers = dockIdentifiers()
+        }
         if present, Settings.enabled {
             presentNow(reason: "widths")
         }
@@ -230,8 +238,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         DebugLog.write("debugLongPress begin index=\(index) app=\(tile.displayName)")
         presentActions(for: tile)
         let ids = touchBar.defaultItemIdentifiers.map(\.rawValue)
+        let actionsView = Int(actionsViewport.fixedWidth)
+        let actionsContent = Int(measuredActionsContentWidth())
+        let scrollable = actionsContent > actionsView
         DebugLog.write(
-            "debugLongPress done mode=\(mode == .actions ? "actions" : "dock") ids=\(ids) actionViews=\(actionsStackView.arrangedSubviews.count) barVisible=\(touchBar.isVisible)"
+            "debugLongPress done mode=\(mode == .actions ? "actions" : "dock") ids=\(ids) actionViews=\(actionsStackView.arrangedSubviews.count) actionsView=\(actionsView) actionsContent=\(actionsContent) dockView=\(Settings.dockViewportWidth) scrollable=\(scrollable) barVisible=\(touchBar.isVisible)"
         )
     }
 
@@ -314,8 +325,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         if mode == .actions {
             restoreActionsViewportFrames()
         }
+        let activeViewport = mode == .actions ? actionsViewport.frame.size : dockViewport.frame.size
+        let activeScroll = mode == .actions ? actionsScrollView.frame.size : scrollView.frame.size
         DebugLog.write(
-            "presentNow reason=\(reason) placement=\(placement) esc=\(escSpacerID.rawValue) buttons=\(buttons.count) stackSubviews=\(stackView.arrangedSubviews.count) viewport=\(dockViewport.frame.size) scroll=\(scrollView.frame.size)"
+            "presentNow reason=\(reason) placement=\(placement) esc=\(escSpacerID.rawValue) buttons=\(buttons.count) stackSubviews=\(stackView.arrangedSubviews.count) viewport=\(activeViewport) scroll=\(activeScroll)"
         )
         // present 后实测 App 区宽度，把 Dock 顶到 Control Strip / `<` 之前，消除黑边
         guard !suppressWidthReconcile else {
@@ -394,15 +407,19 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         Settings.updateMeasuredContentWidth(Int(measured.rounded()))
         let after = Settings.touchBarContentWidth
         let targetDock = CGFloat(Settings.dockViewportWidth)
-        // 仅当总宽或 Dock 视口偏差明显时才改，避免 keepalive 循环 present
-        if abs(after - before) < 2, abs(dockViewport.fixedWidth - targetDock) < 2 {
+        let targetActions = CGFloat(Settings.actionsViewportWidth)
+        let activeMatches = mode == .actions
+            ? abs(actionsViewport.fixedWidth - targetActions) < 2
+            : abs(dockViewport.fixedWidth - targetDock) < 2
+        // 仅当总宽或当前激活视口偏差明显时才改，避免 keepalive 循环 present
+        if abs(after - before) < 2, activeMatches {
             return
         }
         DebugLog.write(
-            "reconcileWidth reason=\(reason) measured=\(Int(measured)) before=\(before) after=\(after) dockView=\(Int(dockViewport.fixedWidth))->\(Int(targetDock))"
+            "reconcileWidth reason=\(reason) mode=\(mode == .actions ? "actions" : "dock") measured=\(Int(measured)) before=\(before) after=\(after) dockView=\(Int(dockViewport.fixedWidth))->\(Int(targetDock)) actionsView=\(Int(actionsViewport.fixedWidth))->\(Int(targetActions))"
         )
         applyWidthsFromSettings(present: false)
-        guard Settings.enabled, mode == .dock else { return }
+        guard Settings.enabled else { return }
         // intrinsic 变了需要再挂一次；跳过下一次 reconcile，防止反馈环
         suppressWidthReconcile = true
         presentNow(reason: "reconcile-width")
@@ -439,8 +456,20 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private func keepAlive() {
         guard Settings.enabled, TouchBarBridge.isAvailable else { return }
         if Date().timeIntervalSince(lastInteractionAt) < 1.5 { return }
-        verifyItemsIntegrity(reason: "keepalive-probe")
-        presentNow(reason: "keepalive")
+        recoverPresentationIfNeeded(reason: "keepalive")
+    }
+
+    private func recoverPresentationIfNeeded(reason: String) {
+        guard isStarted, Settings.enabled, TouchBarBridge.isAvailable else { return }
+        if TouchBarSetup.frontmostForcesFunctionKeys {
+            if touchBar.isVisible { TouchBarBridge.dismiss(touchBar) }
+            return
+        }
+        if !touchBar.isVisible || (mode == .dock && (dockViewport.window == nil || dockViewport.bounds.width <= 1)) {
+            presentNow(reason: reason)
+        } else if mode == .dock {
+            verifyItemsIntegrity(reason: reason)
+        }
     }
 
     private func configureScrollView() {
@@ -471,7 +500,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             dockViewport.subviews.forEach { $0.removeFromSuperview() }
             dockViewport.addSubview(scrollView)
         }
-        applyDockViewport(contentWidth: visibleViewportWidth())
+        applyDockViewport(contentWidth: visibleViewportWidth(), resetScroll: true)
     }
 
     private func syncDockScrollFrame() {
@@ -494,6 +523,11 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         CGFloat(Settings.dockViewportWidth)
     }
 
+    /// 长按二级操作条独占自定义区，不扣除小部件宽度。
+    private func actionsVisibleViewportWidth() -> CGFloat {
+        CGFloat(Settings.actionsViewportWidth)
+    }
+
     /// keepalive / app-activate 重挂前把 frame 从 0 拉回来（不重建 widget，避免打乱 Dock）。
     private func restoreDockViewportFrames() {
         if scrollView.superview !== dockViewport {
@@ -507,15 +541,75 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func restoreActionsViewportFrames() {
-        let viewport = visibleViewportWidth()
+        applyActionsViewport(resetScroll: false, log: false)
+    }
+
+    private func syncActionsScrollFrame() {
+        guard actionsViewport.bounds.width > 1, actionsViewport.bounds.height > 1 else { return }
+        if actionsScrollView.superview !== actionsViewport {
+            actionsViewport.addSubview(actionsScrollView)
+        }
+        if actionsScrollView.frame != actionsViewport.bounds {
+            actionsScrollView.frame = actionsViewport.bounds
+        }
+        let targetWidth = max(measuredActionsContentWidth(), actionsViewport.bounds.width)
+        if actionsStackView.frame.height != Metrics.barHeight || abs(actionsStackView.frame.width - targetWidth) > 0.5 {
+            actionsStackView.setFrameSize(NSSize(width: targetWidth, height: Metrics.barHeight))
+            actionsStackView.setFrameOrigin(.zero)
+        }
+    }
+
+    private func measuredActionsContentWidth() -> CGFloat {
+        actionsStackView.layoutSubtreeIfNeeded()
+        let visible = actionsStackView.arrangedSubviews.filter { !$0.isHidden }
+        let widths = visible.reduce(CGFloat(0)) { partial, view in
+            partial + max(view.fittingSize.width, view.intrinsicContentSize.width, 0)
+        }
+        let spacing = CGFloat(max(0, visible.count - 1)) * actionsStackView.spacing
+        let insets = actionsStackView.edgeInsets.left + actionsStackView.edgeInsets.right
+        return max(actionsStackView.fittingSize.width, widths + spacing + insets, 0)
+    }
+
+    private func applyActionsViewport(resetScroll: Bool, log: Bool = false) {
+        let viewport = actionsVisibleViewportWidth()
+        let contentWidth = measuredActionsContentWidth()
+        let docWidth = max(contentWidth, viewport)
+        let scrollable = contentWidth > viewport + 0.5
+
         actionsViewport.fixedWidth = viewport
         actionsViewport.fixedHeight = Metrics.barHeight
         actionsViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
         actionsViewport.invalidateIntrinsicContentSize()
+
+        if actionsScrollView.superview !== actionsViewport {
+            actionsViewport.subviews.forEach { $0.removeFromSuperview() }
+            actionsViewport.addSubview(actionsScrollView)
+        }
+        if actionsScrollView.documentView !== actionsStackView {
+            actionsScrollView.documentView = actionsStackView
+        }
+        actionsScrollView.horizontalScrollElasticity = scrollable ? .allowed : .none
         actionsScrollView.frame = actionsViewport.bounds
-        let contentWidth = max(actionsStackView.fittingSize.width, viewport)
-        actionsStackView.setFrameSize(NSSize(width: contentWidth, height: Metrics.barHeight))
+        actionsStackView.setFrameSize(NSSize(width: docWidth, height: Metrics.barHeight))
         actionsStackView.setFrameOrigin(.zero)
+
+        let clip = actionsScrollView.contentView
+        if resetScroll || !scrollable {
+            clip.scroll(to: .zero)
+        } else {
+            let maxX = max(0, docWidth - viewport)
+            let clampedX = min(max(0, clip.bounds.origin.x), maxX)
+            if abs(clampedX - clip.bounds.origin.x) > 0.5 || abs(clip.bounds.origin.y) > 0.5 {
+                clip.scroll(to: NSPoint(x: clampedX, y: 0))
+            }
+        }
+        actionsScrollView.reflectScrolledClipView(clip)
+
+        if log {
+            DebugLog.write(
+                "actionsViewport view=\(Int(viewport)) content=\(Int(contentWidth)) doc=\(Int(docWidth)) scrollable=\(scrollable) views=\(actionsStackView.arrangedSubviews.count)"
+            )
+        }
     }
 
     /// 按子视图约束宽累加，避免 fittingSize 被视口「反向压缩」后越设越小。
@@ -534,7 +628,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         return max(widths + spacing + insets, estimated, tileWidth)
     }
 
-    private func applyDockViewport(contentWidth: CGFloat, log: Bool = true) {
+    private func applyDockViewport(contentWidth: CGFloat, log: Bool = true, resetScroll: Bool = false) {
         let viewport = min(max(visibleViewportWidth(), tileWidth), Metrics.maxWidth)
         let docWidth = max(contentWidth, measuredDockContentWidth(), viewport)
 
@@ -548,7 +642,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         stackView.setFrameOrigin(.zero)
 
         let clip = scrollView.contentView
-        clip.scroll(to: .zero)
+        if resetScroll {
+            clip.scroll(to: .zero)
+        } else {
+            let maxX = max(0, docWidth - viewport)
+            let clampedX = min(max(0, clip.bounds.origin.x), maxX)
+            if abs(clampedX - clip.bounds.origin.x) > 0.5 || abs(clip.bounds.origin.y) > 0.5 {
+                clip.scroll(to: NSPoint(x: clampedX, y: 0))
+            }
+        }
         scrollView.reflectScrolledClipView(clip)
 
         guard log else { return }
@@ -577,9 +679,12 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         actionsScrollView.autohidesScrollers = true
         actionsScrollView.autoresizingMask = [.width, .height]
 
-        let width = visibleViewportWidth()
+        let width = actionsVisibleViewportWidth()
         actionsViewport.fixedWidth = width
         actionsViewport.fixedHeight = Metrics.barHeight
+        actionsViewport.onLayout = { [weak self] in
+            self?.syncActionsScrollFrame()
+        }
         actionsViewport.frame = NSRect(x: 0, y: 0, width: width, height: Metrics.barHeight)
         actionsScrollView.frame = actionsViewport.bounds
         if actionsScrollView.superview !== actionsViewport {
@@ -655,14 +760,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             break
         }
 
-        actionsStackView.layoutSubtreeIfNeeded()
-        let contentWidth = max(actionsStackView.fittingSize.width, 200)
-        let viewport = visibleViewportWidth()
-        actionsViewport.fixedWidth = viewport
-        actionsViewport.frame = NSRect(x: 0, y: 0, width: viewport, height: Metrics.barHeight)
-        actionsViewport.invalidateIntrinsicContentSize()
-        actionsScrollView.frame = actionsViewport.bounds
-        actionsStackView.setFrameSize(NSSize(width: max(contentWidth, viewport), height: Metrics.barHeight))
+        applyActionsViewport(resetScroll: true, log: true)
     }
 
     private func chip(
@@ -936,14 +1034,21 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     }
 
     private func pollBadges() {
-        guard isStarted, Settings.enabled else { return }
-        let nextFingerprint = DockBadgeStore.badgesByBundleID()
-            .map { "\($0.key):\($0.value)" }
-            .sorted()
-            .joined(separator: "|")
-        guard nextFingerprint != lastBadgeFingerprint else { return }
-        lastBadgeFingerprint = nextFingerprint
-        scheduleRefresh(forceRebuild: false, debounce: 0.05)
+        guard isStarted, Settings.enabled, !isPollingBadges else { return }
+        isPollingBadges = true
+        badgeQueue.async { [weak self] in
+            let nextFingerprint = DockBadgeStore.badgesByBundleID()
+                .map { "\($0.key):\($0.value)" }
+                .sorted()
+                .joined(separator: "|")
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isPollingBadges = false
+                guard self.isStarted, Settings.enabled, nextFingerprint != self.lastBadgeFingerprint else { return }
+                self.lastBadgeFingerprint = nextFingerprint
+                self.scheduleRefresh(forceRebuild: false, debounce: 0.05)
+            }
+        }
     }
 
     @objc private func tileClicked(_ sender: DockTileButton) {
@@ -1004,7 +1109,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 return
             }
             self.applyAppearances()
-            self.scheduleRefresh(forceRebuild: false, debounce: 0.2)
         }
     }
 
@@ -1019,11 +1123,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
     private func startObserving() {
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.scheduleRefresh(forceRebuild: false, debounce: 0.05)
-            // 切到 F1–F12 App → 让出；切回 Touch Bar App → 再 present
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                self?.presentNow(reason: "app-activate")
+            guard let self else { return }
+            self.scheduleRefresh(forceRebuild: false, debounce: 0.05)
+            // 切到 F1–F12 App → 让出；切回 Touch Bar App → 再 present（防抖合并，避免短时连发）
+            self.appActivateWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.recoverPresentationIfNeeded(reason: "app-activate")
             }
+            self.appActivateWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         })
         observers.append(workspace.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             self?.scheduleRefresh(forceRebuild: false, debounce: 0.05)

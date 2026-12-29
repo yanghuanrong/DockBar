@@ -250,6 +250,7 @@ private final class LightWallView: NSView {
     private var timestamp: Date?
     private var playing = false
     private var timer: Timer?
+    private var timerInterval: TimeInterval = 0
     private var time: CGFloat = 0
     private var streaks: [Streak] = []
 
@@ -260,32 +261,35 @@ private final class LightWallView: NSView {
         self.duration = duration
         self.rate = rate > 0 ? rate : 1.0
         self.timestamp = timestamp
-        let playingChanged = playing != self.playing
         self.playing = playing
-        if playingChanged {
-            syncTimer()
-        }
+        syncTimer()
         needsDisplay = true
     }
 
     private func syncTimer() {
-        // 暂停时也保持运行：光墙冻结变暗，但星光继续闪烁
+        // 暂停时降低帧率（10fps），避免空跑 30fps 重绘占满主线程；播放中保持 30fps
         let shouldRun = duration > 0 && window != nil
-        if shouldRun, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-                self?.tick()
+        let targetInterval: TimeInterval = playing ? (1.0 / 30) : (1.0 / 10)
+        if shouldRun {
+            if timer == nil || abs(timerInterval - targetInterval) > 0.001 {
+                timer?.invalidate()
+                timerInterval = targetInterval
+                timer = Timer.scheduledTimer(withTimeInterval: targetInterval, repeats: true) { [weak self] _ in
+                    self?.tick()
+                }
+                if let timer {
+                    RunLoop.main.add(timer, forMode: .common)
+                }
             }
-            if let timer {
-                RunLoop.main.add(timer, forMode: .common)
-            }
-        } else if !shouldRun, timer != nil {
+        } else if timer != nil {
             timer?.invalidate()
             timer = nil
+            timerInterval = 0
         }
     }
 
     private func tick() {
-        time += 1.0 / 30
+        time += CGFloat(timerInterval > 0 ? timerInterval : (1.0 / 30))
         needsDisplay = true
     }
 
@@ -406,6 +410,7 @@ private final class LightWallView: NSView {
 private final class TapCatcher: NSView {
     var onTap: (() -> Void)?
     var isEnabled = true
+    private var tracking = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -416,13 +421,28 @@ private final class TapCatcher: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func touchesBegan(with event: NSEvent) {
+        tracking = isEnabled
+    }
+
     override func touchesEnded(with event: NSEvent) {
-        guard isEnabled else { return }
+        defer { tracking = false }
+        guard isEnabled, tracking else { return }
         onTap?()
     }
 
+    override func touchesCancelled(with event: NSEvent) {
+        tracking = false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        tracking = isEnabled
+    }
+
     override func mouseUp(with event: NSEvent) {
-        guard isEnabled else { return }
+        let shouldTap = isEnabled && tracking && bounds.contains(convert(event.locationInWindow, from: nil))
+        tracking = false
+        guard shouldTap else { return }
         onTap?()
     }
 }

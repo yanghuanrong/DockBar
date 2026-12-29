@@ -14,6 +14,7 @@ enum AppSwitcher {
     static func open(_ tile: DockTile) -> Bool {
         DebugLog.write("AppSwitcher.open kind=\(tile.kind) bundle=\(tile.bundleID ?? "nil") url=\(tile.url?.path ?? "nil")")
 
+        let serial = nextClick()
         switch tile.kind {
         case .trash:
             let path = tile.url?.path
@@ -31,19 +32,28 @@ enum AppSwitcher {
                     .filter { $0.activationPolicy == .regular }
                 if let app = running.first, app.isActive {
                     // 窗口全部最小化/收起时不隐藏，落到下方恢复路径（对齐系统 Dock 行为）
-                    if hasVisibleWindow(pid: app.processIdentifier) {
-                        let ok = app.hide()
-                        DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
-                        return ok
+                    let pid = app.processIdentifier
+                    queue.async {
+                        guard !isSuperseded(serial) else { return }
+                        let visible = hasVisibleWindow(pid: pid)
+                        DispatchQueue.main.async {
+                            guard !isSuperseded(serial) else { return }
+                            if visible && app.isActive {
+                                let ok = app.hide()
+                                DebugLog.write("AppSwitcher.hide frontmost id=\(bundleID) ok=\(ok)")
+                            } else {
+                                _ = launch(bundleIdentifier: bundleID, fallbackURL: tile.url, serial: serial)
+                            }
+                        }
                     }
-                    DebugLog.write("AppSwitcher.skip-hide no-visible-window id=\(bundleID)")
+                    return true
                 }
             }
             if let bundleID = tile.bundleID, !bundleID.isEmpty {
-                return launch(bundleIdentifier: bundleID, fallbackURL: tile.url)
+                return launch(bundleIdentifier: bundleID, fallbackURL: tile.url, serial: serial)
             }
             if let url = tile.url {
-                return openURL(url)
+                return openURL(url, serial: serial)
             }
             return false
 
@@ -55,28 +65,26 @@ enum AppSwitcher {
     /// 供长按「显示窗口」强制前置，不走「再点隐藏」。
     @discardableResult
     static func reveal(bundleIdentifier: String, fallbackURL: URL?, windowID: CGWindowID?) -> Bool {
+        let serial = nextClick()
         ensurePermissions()
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
             .filter { $0.activationPolicy == .regular }
         guard let app = running.first else {
-            return launch(bundleIdentifier: bundleIdentifier, fallbackURL: fallbackURL)
+            return launch(bundleIdentifier: bundleIdentifier, fallbackURL: fallbackURL, serial: serial)
         }
         _ = app.unhide()
         let pid = app.processIdentifier
-        clickLock.lock()
-        clickSerial += 1
-        let serial = clickSerial
-        clickLock.unlock()
         queue.async {
+            guard !isSuperseded(serial) else { return }
             if let windowID, windowID != 0 {
                 let spaces = SkyLightBridge.spaces(of: windowID)
                 if let target = spaces.first {
                     _ = SkyLightBridge.switchToSpace(target)
-                    Thread.sleep(forTimeInterval: 0.25)
+                    guard waitForTransition(0.25, serial: serial) else { return }
                 }
                 _ = SkyLightBridge.makeFront(pid: pid, window: windowID)
-                _ = raiseViaAX(pid: pid, window: windowID)
-                _ = deminimizeWindows(pid: pid, bundleID: bundleIdentifier, bringFront: false)
+                _ = raiseViaAX(pid: pid, window: windowID, serial: serial)
+                _ = deminimizeWindows(pid: pid, bundleID: bundleIdentifier, bringFront: false, serial: serial)
             } else {
                 _ = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
             }
@@ -86,6 +94,10 @@ enum AppSwitcher {
 
     @discardableResult
     static func launch(bundleIdentifier: String, fallbackURL: URL?) -> Bool {
+        launch(bundleIdentifier: bundleIdentifier, fallbackURL: fallbackURL, serial: nextClick())
+    }
+
+    private static func launch(bundleIdentifier: String, fallbackURL: URL?, serial: Int) -> Bool {
         ensurePermissions()
 
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier)
@@ -95,9 +107,9 @@ enum AppSwitcher {
         )
 
         guard let app = running.first else {
-            if let fallbackURL { return openURL(fallbackURL) }
+            if let fallbackURL { return openURL(fallbackURL, serial: serial) }
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
-                return openURL(url)
+                return openURL(url, serial: serial)
             }
             return false
         }
@@ -106,13 +118,9 @@ enum AppSwitcher {
         let pid = app.processIdentifier
         let url = fallbackURL ?? app.bundleURL
 
-        clickLock.lock()
-        clickSerial += 1
-        let serial = clickSerial
-        clickLock.unlock()
-
         // 跨桌面必须先切 Space，不能先 SE（会把焦点留在当前桌面）
         queue.async {
+            guard !isSuperseded(serial) else { return }
             // 无辅助功能权限且窗口全部不可见（最小化/Cmd+W 收起）时：
             // SE/AppleScript activate/reopen 都唤不回窗口（微信对 reopen 无响应），
             // 直接走 LaunchServices reopen —— 系统 Dock 点图标的等价语义，无需任何权限
@@ -121,21 +129,20 @@ enum AppSwitcher {
                 if !candidates.isEmpty && !candidates.contains(where: { isWindowOnscreen($0) }) {
                     DebugLog.write("AppSwitcher.restore-via-LS pid=\(pid) id=\(bundleIdentifier)")
                     if let url {
-                        _ = openURL(url)
+                        _ = openURL(url, serial: serial)
                         return
                     }
                 }
             }
             let raised = raiseAcrossSpaces(pid: pid, bundleID: bundleIdentifier, serial: serial)
             DebugLog.write("AppSwitcher.raiseAcrossSpaces pid=\(pid) ok=\(raised)")
-            if raised { return }
+            if raised || isSuperseded(serial) { return }
 
-            DispatchQueue.main.async {
-                if activateViaSystemEvents(bundleIdentifier: bundleIdentifier) { return }
-                if activateViaAppleScriptApp(bundleIdentifier: bundleIdentifier) { return }
-                if reopenApplication(bundleIdentifier: bundleIdentifier) { return }
-                if let url { _ = openURL(url) }
-            }
+            // 兜底仍按原顺序在后台执行。前两段脚本依赖辅助功能。
+            if AXIsProcessTrusted() && activateViaSystemEvents(bundleIdentifier: bundleIdentifier, serial: serial) { return }
+            if AXIsProcessTrusted() && activateViaAppleScriptApp(bundleIdentifier: bundleIdentifier, serial: serial) { return }
+            if reopenApplication(bundleIdentifier: bundleIdentifier, serial: serial) { return }
+            if let url { _ = openURL(url, serial: serial) }
         }
         return true
     }
@@ -143,6 +150,7 @@ enum AppSwitcher {
     // MARK: - Cross-space
 
     private static func raiseAcrossSpaces(pid: pid_t, bundleID: String, serial: Int) -> Bool {
+        guard !isSuperseded(serial) else { return false }
         guard SkyLightBridge.isAvailable else {
             DebugLog.write("AppSwitcher.sky unavailable")
             return false
@@ -155,19 +163,35 @@ enum AppSwitcher {
         }
 
         let candidates = windowsToRaise(of: pid)
+        guard !isSuperseded(serial) else { return false }
         DebugLog.write(
             "AppSwitcher.candidates pid=\(pid) count=\(candidates.count) ids=\(candidates.prefix(8).map { "\($0.id):\($0.spaces)" }.joined(separator: ","))"
         )
         guard !candidates.isEmpty else {
-            let restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: true)
+            let restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: true, serial: serial)
             // 仅有「前台 + App 身份」不够：窗口全关（非最小化）时图标会亮但无窗口，
             // 必须要求确有可见窗口，否则交给 fallback（reopen / LaunchServices）恢复
             return restored && frontmostBundleID() == bundleID && hasVisibleWindow(pid: pid)
         }
 
+        // 同桌面先让系统激活应用。先 makeFront 可能只切换菜单栏，
+        // 使后续 activate 误以为窗口已经置顶。失败仍走原来的逐窗恢复。
+        if !AXIsProcessTrusted(), let space = candidates.first?.spaces.first,
+           SkyLightBridge.currentSpace(onDisplayContaining: space) == space,
+           hasVisibleWindow(pid: pid), !isSuperseded(serial),
+           NSRunningApplication(processIdentifier: pid)?.activate(options: []) == true {
+            for _ in 0..<6 {
+                guard waitForTransition(0.025, serial: serial) else { return false }
+                if frontmostBundleID() == bundleID, let wid = frontWindow(of: pid) {
+                    DebugLog.write("AppSwitcher.activated id=\(bundleID) topWindow=\(wid)")
+                    return true
+                }
+            }
+        }
+
         var restoreAttempted = false
         for item in candidates.prefix(8) {
-            if isSuperseded(serial) { return true }
+            if isSuperseded(serial) { return false }
 
             let wid = item.id
             let targetSpaces = item.spaces
@@ -181,28 +205,29 @@ enum AppSwitcher {
                         "AppSwitcher.switchToSpace \(target) displayWas=\(displayCurrent.map(String.init) ?? "?") ok=\(switched)"
                     )
                     // 等动画
-                    Thread.sleep(forTimeInterval: 0.35)
+                    guard waitForTransition(0.35, serial: serial) else { return false }
                 } else {
                     DebugLog.write("AppSwitcher.alreadyOnSpace \(target)")
                 }
             }
 
+            guard !isSuperseded(serial) else { return false }
             // 2) 聚焦窗口，并再清一次最小化（切 Space 后状态可能仍粘着）
             let okFront = SkyLightBridge.makeFront(pid: pid, window: wid)
             // SkyLight 私有事件在部分系统上只激活 App、不抬窗口 z-order，
             // 再用 AX raise 把目标窗口明确抬到最前（有辅助功能权限时）
-            let axRaised = raiseViaAX(pid: pid, window: wid)
+            let axRaised = raiseViaAX(pid: pid, window: wid, serial: serial)
             DebugLog.write("AppSwitcher.makeFront wid=\(wid) spaces=\(targetSpaces) ok=\(okFront) axRaise=\(axRaised)")
             guard okFront || axRaised else { continue }
             // 还原脚本是 App 级的（对整个 App 的窗口生效），只需为首个候选跑一次
             var restored = false
             if !restoreAttempted {
-                restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
+                restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false, serial: serial)
                 if AXIsProcessTrusted() && hasMinimizedWindow(pid: pid) {
-                    _ = reopenApplication(bundleIdentifier: bundleID)
-                    restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false) || restored
+                    _ = reopenApplication(bundleIdentifier: bundleID, serial: serial)
+                    restored = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false, serial: serial) || restored
                 } else if !AXIsProcessTrusted() && !restored {
-                    _ = reopenApplication(bundleIdentifier: bundleID)
+                    _ = reopenApplication(bundleIdentifier: bundleID, serial: serial)
                 }
                 restoreAttempted = true
             }
@@ -213,7 +238,7 @@ enum AppSwitcher {
             let verifyTimeout: TimeInterval = AXIsProcessTrusted() ? 1.5 : 0.4
             let started = Date()
             while Date().timeIntervalSince(started) < verifyTimeout {
-                if isSuperseded(serial) { return true }
+                if isSuperseded(serial) { return false }
                 let frontOK = frontmostBundleID() == bundleID
                 let spaceOK: Bool = {
                     guard let target = targetSpaces.first else { return true }
@@ -234,13 +259,15 @@ enum AppSwitcher {
 
             // 前台对了也算阶段性成功（桌面动画可能慢）；但窗口仍不可见不算成功，
             // 交由兜底链路（reopen / openURL）恢复，避免「前台了却没窗口」的假成功
+            guard !isSuperseded(serial) else { return false }
             if frontmostBundleID() == bundleID {
-                _ = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false)
+                _ = deminimizeWindows(pid: pid, bundleID: bundleID, bringFront: false, serial: serial)
+                if isSuperseded(serial) { return false }
                 if let target = targetSpaces.first {
                     _ = SkyLightBridge.switchToSpace(target)
-                    Thread.sleep(forTimeInterval: 0.25)
+                    guard waitForTransition(0.25, serial: serial) else { return false }
                     _ = SkyLightBridge.makeFront(pid: pid, window: wid)
-                    _ = raiseViaAX(pid: pid, window: wid)
+                    _ = raiseViaAX(pid: pid, window: wid, serial: serial)
                 }
                 if isWindowOnscreen(wid) { return true }
                 DebugLog.write("AppSwitcher.front-but-invisible pid=\(pid) id=\(bundleID) → fallback")
@@ -280,19 +307,19 @@ enum AppSwitcher {
         return onOther + onCurrent + unknown
     }
 
-    /// 还原最小化窗口。优先 AX；无 AX 时走 System Events（同样需要辅助功能授权）。
+    /// 还原最小化窗口。优先 AX；无 AX 时交由 reopen 恢复。
     @discardableResult
-    private static func deminimizeWindows(pid: pid_t, bundleID: String, bringFront: Bool) -> Bool {
+    private static func deminimizeWindows(pid: pid_t, bundleID: String, bringFront: Bool, serial: Int) -> Bool {
+        guard !isSuperseded(serial) else { return false }
         if AXIsProcessTrusted() {
             _ = deminimizeViaAX(pid: pid)
             if hasMinimizedWindow(pid: pid) {
-                _ = deminimizeViaSystemEvents(bundleIdentifier: bundleID, bringFront: bringFront)
+                _ = deminimizeViaSystemEvents(bundleIdentifier: bundleID, bringFront: bringFront, serial: serial)
             }
             return !hasMinimizedWindow(pid: pid)
         }
 
-        // 无 AX 时无法可靠探测；SE 脚本无报错即视为完成（含「本来就没最小化」）
-        return deminimizeViaSystemEvents(bundleIdentifier: bundleID, bringFront: bringFront)
+        return false
     }
 
     @discardableResult
@@ -317,7 +344,7 @@ enum AppSwitcher {
     }
 
     @discardableResult
-    private static func deminimizeViaSystemEvents(bundleIdentifier: String, bringFront: Bool) -> Bool {
+    private static func deminimizeViaSystemEvents(bundleIdentifier: String, bringFront: Bool, serial: Int) -> Bool {
         let escaped = escape(bundleIdentifier)
         let frontLine = bringFront ? "set frontmost to true" : ""
         let source = """
@@ -337,23 +364,14 @@ enum AppSwitcher {
           end tell
         end tell
         """
-        var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error {
-            DebugLog.write("AppSwitcher.deminimize.SE error=\(error)")
-            if String(describing: error).contains("-25211") {
-                warnIfAccessibilityMissing()
-            }
-            return false
-        }
-        let restoredCount = Int(result?.int32Value ?? 0)
+        guard let restoredCount = runScript(source, serial: serial) else { return false }
         DebugLog.write("AppSwitcher.deminimize.SE restoredCount=\(restoredCount) bringFront=\(bringFront)")
         return true
     }
 
     /// 部分 App 对 `reopen` 会自己取消最小化（不依赖辅助功能，作为弱兜底）。
     @discardableResult
-    private static func reopenApplication(bundleIdentifier: String) -> Bool {
+    private static func reopenApplication(bundleIdentifier: String, serial: Int) -> Bool {
         let escaped = escape(bundleIdentifier)
         let source = """
         tell application id "\(escaped)"
@@ -363,15 +381,10 @@ enum AppSwitcher {
           activate
         end tell
         """
-        var error: NSDictionary?
-        _ = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error {
-            DebugLog.write("AppSwitcher.reopen error=\(error)")
-            return false
-        }
+        guard runScript(source, serial: serial) != nil else { return false }
         // reopen 无脚本报错不等于窗口已出现，等窗口真正上屏才算成功
         let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
-            .map { waitForVisibleWindow(pid: $0, timeout: 0.6) } ?? false
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.6, serial: serial) } ?? false
         DebugLog.write("AppSwitcher.reopen ok id=\(bundleIdentifier) visible=\(visible)")
         return visible
     }
@@ -400,9 +413,10 @@ enum AppSwitcher {
     }
 
     /// 等待 App 出现可见常规窗口（给 reopen / LaunchServices 建窗留时间）。
-    private static func waitForVisibleWindow(pid: pid_t, timeout: TimeInterval) -> Bool {
+    private static func waitForVisibleWindow(pid: pid_t, timeout: TimeInterval, serial: Int) -> Bool {
         let started = Date()
         while Date().timeIntervalSince(started) < timeout {
+            if isSuperseded(serial) { return false }
             if hasVisibleWindow(pid: pid) { return true }
             Thread.sleep(forTimeInterval: 0.05)
         }
@@ -425,20 +439,31 @@ enum AppSwitcher {
         }
     }
 
+    // 只检查最前方的常规窗口，不能先按 pid 过滤掉遮挡它的其他应用。
+    private static func frontWindow(of pid: pid_t) -> CGWindowID? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let window = list.first(where: isNormalWindow),
+              window[kCGWindowOwnerPID as String] as? pid_t == pid else { return nil }
+        return window[kCGWindowNumber as String] as? CGWindowID
+    }
+
+    private static func isNormalWindow(_ info: [String: Any]) -> Bool {
+        guard let bounds = info[kCGWindowBounds as String] as? [String: CGFloat] else { return false }
+        return info[kCGWindowLayer as String] as? Int == 0
+            && (info[kCGWindowAlpha as String] as? Double ?? 1) > 0
+            && (bounds["Width"] ?? 0) > 40 && (bounds["Height"] ?? 0) > 40
+    }
+
     private static func normalWindows(of pid: pid_t) -> [CGWindowID] {
         let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { info in
             guard info[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  info[kCGWindowLayer as String] as? Int == 0,
-                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
-                  let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
-                  (bounds["Width"] ?? 0) > 40,
-                  (bounds["Height"] ?? 0) > 40 else { return nil }
+                  isNormalWindow(info) else { return nil }
             return info[kCGWindowNumber as String] as? CGWindowID
         }
     }
 
-    private static func axWindow(pid: pid_t, window: CGWindowID) -> AXUIElement? {
+    private static func axWindow(pid: pid_t, window: CGWindowID, serial: Int) -> AXUIElement? {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.8)
         var value: CFTypeRef?
@@ -450,6 +475,7 @@ enum AppSwitcher {
             }
         }
         for elementID in UInt64(0)..<600 {
+            if isSuperseded(serial) { return nil }
             guard let element = SkyLightBridge.element(pid: pid, elementID: elementID) else { continue }
             if SkyLightBridge.windowID(of: element) == window {
                 return containingWindow(of: element) ?? element
@@ -461,12 +487,12 @@ enum AppSwitcher {
     /// AX 层把指定窗口抬到最前并设为焦点窗口。
     /// `SkyLightBridge.makeFront` 只保证 App 成为前台，窗口 z-order 需 AX raise 兜底。
     @discardableResult
-    private static func raiseViaAX(pid: pid_t, window: CGWindowID) -> Bool {
-        guard AXIsProcessTrusted() else { return false }
+    private static func raiseViaAX(pid: pid_t, window: CGWindowID, serial: Int) -> Bool {
+        guard !isSuperseded(serial), AXIsProcessTrusted() else { return false }
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.8)
         AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        guard let element = axWindow(pid: pid, window: window) else { return false }
+        guard let element = axWindow(pid: pid, window: window, serial: serial), !isSuperseded(serial) else { return false }
         AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString) == .success
         AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
@@ -485,9 +511,24 @@ enum AppSwitcher {
     }
 
     private static func frontmostBundleID() -> String? {
-        DispatchQueue.main.sync {
-            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+    }
+
+    private static func nextClick() -> Int {
+        clickLock.lock()
+        defer { clickLock.unlock() }
+        clickSerial += 1
+        return clickSerial
+    }
+
+    private static func waitForTransition(_ seconds: TimeInterval, serial: Int) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while !isSuperseded(serial) {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            if remaining <= 0 { return true }
+            Thread.sleep(forTimeInterval: min(remaining, 0.025))
         }
+        return false
     }
 
     private static func isSuperseded(_ serial: Int) -> Bool {
@@ -554,7 +595,7 @@ enum AppSwitcher {
     }
 
     @discardableResult
-    private static func activateViaSystemEvents(bundleIdentifier: String) -> Bool {
+    private static func activateViaSystemEvents(bundleIdentifier: String, serial: Int) -> Bool {
         let escaped = escape(bundleIdentifier)
         let source = """
         tell application "System Events"
@@ -572,23 +613,17 @@ enum AppSwitcher {
           return bundle identifier of first process whose frontmost is true
         end tell
         """
-        var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error {
-            DebugLog.write("AppSwitcher.SystemEvents error=\(error)")
-            return false
-        }
-        let returned = result?.stringValue ?? "?"
+        guard let returned = runScript(source, serial: serial) else { return false }
         let ok = returned == bundleIdentifier
         // 只校验 frontmost 会把「已聚焦但无窗口」当成功，导致后续 reopen/openURL 不执行
         let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
-            .map { waitForVisibleWindow(pid: $0, timeout: 0.3) } ?? false
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.3, serial: serial) } ?? false
         DebugLog.write("AppSwitcher.SystemEvents returned=\(returned) ok=\(ok) visible=\(visible)")
         return ok && visible
     }
 
     @discardableResult
-    private static func activateViaAppleScriptApp(bundleIdentifier: String) -> Bool {
+    private static func activateViaAppleScriptApp(bundleIdentifier: String, serial: Int) -> Bool {
         let escaped = escape(bundleIdentifier)
         let source = """
         tell application id "\(escaped)" to activate
@@ -606,18 +641,47 @@ enum AppSwitcher {
           return bundle identifier of first process whose frontmost is true
         end tell
         """
-        var error: NSDictionary?
-        let result = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error {
-            DebugLog.write("AppSwitcher.app.id error=\(error)")
-            return false
-        }
-        let returned = result?.stringValue ?? "?"
+        guard let returned = runScript(source, serial: serial) else { return false }
         let ok = returned == bundleIdentifier
         let visible = regularAppPid(bundleIdentifier: bundleIdentifier)
-            .map { waitForVisibleWindow(pid: $0, timeout: 0.3) } ?? false
+            .map { waitForVisibleWindow(pid: $0, timeout: 0.3, serial: serial) } ?? false
         DebugLog.write("AppSwitcher.app.id returned=\(returned) ok=\(ok) visible=\(visible)")
         return ok && visible
+    }
+
+    // Isolate synchronous Apple events from AppKit. Only the worker waits,
+    // and a newer tap can stop an unresponsive script before its next command.
+    private static func runScript(_ source: String, serial: Int) -> String? {
+        dispatchPrecondition(condition: .onQueue(queue))
+        guard !isSuperseded(serial) else { return nil }
+        let task = Process()
+        let output = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        task.arguments = ["-e", source]
+        task.standardOutput = output
+        task.standardError = output
+        let done = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in done.signal() }
+        do { try task.run() } catch {
+            DebugLog.write("AppSwitcher.script failed=\(error)")
+            return nil
+        }
+        let deadline = DispatchTime.now() + 4
+        while done.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
+            if isSuperseded(serial) || DispatchTime.now() >= deadline {
+                if task.isRunning { task.terminate() }
+                DebugLog.write("AppSwitcher.script stopped serial=\(serial)")
+                return nil
+            }
+        }
+        guard !isSuperseded(serial) else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        let result = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard task.terminationStatus == 0 else {
+            DebugLog.write("AppSwitcher.script error=\(result.prefix(200))")
+            return nil
+        }
+        return result
     }
 
     private static func escape(_ value: String) -> String {
@@ -627,7 +691,8 @@ enum AppSwitcher {
     }
 
     @discardableResult
-    private static func openURL(_ url: URL) -> Bool {
+    private static func openURL(_ url: URL, serial: Int) -> Bool {
+        guard !isSuperseded(serial) else { return false }
         let config = NSWorkspace.OpenConfiguration()
         config.activates = true
         NSWorkspace.shared.openApplication(at: url, configuration: config) { app, error in
@@ -637,7 +702,8 @@ enum AppSwitcher {
             }
             if let id = app?.bundleIdentifier, let pid = app?.processIdentifier {
                 queue.async {
-                    _ = raiseAcrossSpaces(pid: pid, bundleID: id, serial: clickSerial)
+                    guard !isSuperseded(serial) else { return }
+                    _ = raiseAcrossSpaces(pid: pid, bundleID: id, serial: serial)
                 }
             }
             DebugLog.write("AppSwitcher.openURL launched=\(app?.bundleIdentifier ?? "?")")
