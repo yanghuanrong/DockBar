@@ -123,15 +123,19 @@ final class TouchBarMouseController: NSObject {
         let originX = screen.frame.minX + floor((screen.frame.width - width) / 2)
         let targetFrame = NSRect(x: originX, y: screen.frame.minY, width: width, height: Metrics.stripHeight)
 
-        if panel.frame != targetFrame {
+        let frameChanged = panel.frame != targetFrame
+        if frameChanged {
             panel.setFrame(targetFrame, display: true, animate: false)
         }
         view.showDebugHighlight = Settings.showMouseTrackingArea
-        panel.orderFrontRegardless()
+        let wasHidden = !panel.isVisible
+        if wasHidden || frameChanged || reason == "start" || reason == "settings" || reason == "screen-change" {
+            panel.orderFrontRegardless()
+        }
 
-        if reason == "start" || reason == "settings" || reason == "screen-change" {
+        if wasHidden || reason == "start" || reason == "settings" || reason == "screen-change" {
             DebugLog.write(
-                "mouseEdge.sync reason=\(reason) frame=\(Int(targetFrame.minX)),\(Int(targetFrame.minY)),\(Int(targetFrame.width))x\(Int(targetFrame.height)) interactive=\(Int(geometry.interactiveRect.minX)),\(Int(geometry.interactiveRect.width)) highlight=\(Settings.showMouseTrackingArea)"
+                "mouseEdge.sync reason=\(reason) restored=\(wasHidden) frame=\(Int(targetFrame.minX)),\(Int(targetFrame.minY)),\(Int(targetFrame.width))x\(Int(targetFrame.height)) interactive=\(Int(geometry.interactiveRect.minX)),\(Int(geometry.interactiveRect.width)) highlight=\(Settings.showMouseTrackingArea)"
             )
         }
     }
