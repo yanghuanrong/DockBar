@@ -434,8 +434,10 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         presentDock(forceDismiss: true)
     }
 
-    private func reconcileWidthToMeasuredAppRegion(reason: String) {
-        TouchBarBridge.logFunctionRowGeometry(tag: reason)
+    private func reconcileWidthToMeasuredAppRegion(reason: String, verbose: Bool = true) {
+        if verbose {
+            TouchBarBridge.logFunctionRowGeometry(tag: reason)
+        }
         guard let measured = TouchBarBridge.measureAppRegionWidth() else { return }
         let before = Settings.touchBarContentWidth
         Settings.updateMeasuredContentWidth(Int(measured.rounded()))
@@ -448,6 +450,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         // 仅当总宽或当前激活视口偏差明显时才改，避免 keepalive 循环 present
         if abs(after - before) < 2, activeMatches {
             return
+        }
+        if !verbose {
+            TouchBarBridge.logFunctionRowGeometry(tag: reason)
         }
         DebugLog.write(
             "reconcileWidth reason=\(reason) mode=\(mode == .actions ? "actions" : "dock") measured=\(Int(measured)) before=\(before) after=\(after) dockView=\(Int(dockViewport.fixedWidth))->\(Int(targetDock)) actionsView=\(Int(actionsViewport.fixedWidth))->\(Int(targetActions))"
@@ -507,6 +512,9 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             if mode == .dock {
                 verifyItemsIntegrity(reason: reason)
             }
+            // 系统动态增减 Control Strip 按钮（如麦克风/录屏/Esc）时，App 区宽度会在 748↔820 间波动；
+            // 变窄时会触发重挂收缩，但变宽回来时不会溢出，需在此主动重测并重新吃满可用宽度。
+            reconcileWidthToMeasuredAppRegion(reason: reason, verbose: false)
             // Touch Bar 休眠变成 0x30 时底边触发窗会被隐藏，唤醒后 touchBar.isVisible 仍为 true，
             // 这里主动自愈恢复触发窗，避免休眠后鼠标滑入失效。
             mouseController.syncVisibilityAndGeometry(reason: reason)
