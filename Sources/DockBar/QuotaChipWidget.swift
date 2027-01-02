@@ -130,12 +130,13 @@ final class QuotaBoardWidget: NSObject, TouchBarWidget {
 // MARK: - Magpie-style ring cell
 
 /// 同心进度环 + 平台缩写 + 窗口标签（5h/7d/Wk），对齐 Magpie 卡片信息密度。
-private final class MagpieQuotaRingCell: NSView {
+private final class MagpieQuotaRingCell: NSView, TouchBarMouseInteractive {
     var onTap: (() -> Void)?
 
     private let entry: MagpieQuotaEntry
     private let duplicateProvider: Bool
     private var tracking = false
+    private var isMouseHovered = false
 
     private enum Layout {
         static let minWidth: CGFloat = 70
@@ -391,7 +392,20 @@ private final class MagpieQuotaRingCell: NSView {
     }
 
     private func setPressed(_ pressed: Bool) {
-        layer?.backgroundColor = NSColor.white.withAlphaComponent(pressed ? 0.20 : 0.12).cgColor
+        let alpha: CGFloat = pressed ? 0.24 : (isMouseHovered ? 0.20 : 0.12)
+        layer?.backgroundColor = NSColor.white.withAlphaComponent(alpha).cgColor
+        layer?.borderWidth = isMouseHovered ? 0.75 : 0
+        layer?.borderColor = isMouseHovered ? NSColor.white.withAlphaComponent(0.35).cgColor : nil
+    }
+
+    func setMouseHovered(_ hovered: Bool) {
+        guard isMouseHovered != hovered else { return }
+        isMouseHovered = hovered
+        setPressed(tracking)
+    }
+
+    func handleMouseClick() {
+        onTap?()
     }
 
     override func mouseDown(with event: NSEvent) {

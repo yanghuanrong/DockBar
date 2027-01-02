@@ -161,12 +161,6 @@ enum DockModel {
         return tiles
     }
 
-    static func runningApp(bundleID: String?, url: URL) -> NSRunningApplication? {
-        NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && matches($0, bundleID: bundleID, url: url) }
-            .min { ($0.launchDate ?? .distantFuture) < ($1.launchDate ?? .distantFuture) }
-    }
-
     private static func matches(_ app: NSRunningApplication, bundleID: String?, url: URL) -> Bool {
         if let bundleID, app.bundleIdentifier == bundleID { return true }
         return app.bundleURL?.standardizedFileURL == url.standardizedFileURL

@@ -267,9 +267,9 @@ private final class LightWallView: NSView {
     }
 
     private func syncTimer() {
-        // 暂停时降低帧率（10fps），避免空跑 30fps 重绘占满主线程；播放中保持 30fps
-        let shouldRun = duration > 0 && window != nil
-        let targetInterval: TimeInterval = playing ? (1.0 / 30) : (1.0 / 10)
+        // 仅在播放中驱动动画（20fps 顺滑省电）；暂停时静态停帧，避免空跑耗电
+        let shouldRun = playing && duration > 0 && window != nil
+        let targetInterval: TimeInterval = 1.0 / 20
         if shouldRun {
             if timer == nil || abs(timerInterval - targetInterval) > 0.001 {
                 timer?.invalidate()
@@ -289,7 +289,7 @@ private final class LightWallView: NSView {
     }
 
     private func tick() {
-        time += CGFloat(timerInterval > 0 ? timerInterval : (1.0 / 30))
+        time += CGFloat(timerInterval > 0 ? timerInterval : (1.0 / 20))
         needsDisplay = true
     }
 
@@ -349,7 +349,7 @@ private final class LightWallView: NSView {
             let rect = NSRect(x: streak.x * bounds.width - w / 2, y: 0, width: w, height: h)
             NSGradient(colors: [top, bottom])?.draw(in: rect, angle: -90)
 
-            // 顶端闪烁粒子（只有亮柱偶尔闪；暂停时继续闪，随 dim 变暗）
+            // 顶端闪烁粒子（只有亮柱偶尔闪）
             if streak.brightness > 0.6 {
                 let twinkle = max(0, sin(time * 2.6 + streak.sparklePhase)) * 0.95 * justLit * dim
                 if twinkle > 0.1 {
@@ -407,10 +407,11 @@ private final class LightWallView: NSView {
 // MARK: - 整体点击捕获层
 
 /// 盖满整个组件的透明层：触摸/鼠标抬起即触发播放切换。
-private final class TapCatcher: NSView {
+private final class TapCatcher: NSView, TouchBarMouseInteractive {
     var onTap: (() -> Void)?
     var isEnabled = true
     private var tracking = false
+    private var isMouseHovered = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -445,42 +446,95 @@ private final class TapCatcher: NSView {
         guard shouldTap else { return }
         onTap?()
     }
+
+    func setMouseHovered(_ hovered: Bool) {
+        guard isMouseHovered != hovered else { return }
+        isMouseHovered = hovered
+        wantsLayer = true
+        layer?.cornerRadius = 7
+        layer?.borderWidth = hovered ? 1.0 : 0
+        layer?.borderColor = hovered ? NSColor.white.withAlphaComponent(0.42).cgColor : nil
+    }
+
+    func handleMouseClick() {
+        guard isEnabled else { return }
+        onTap?()
+    }
 }
 
 // MARK: - 跑马灯文本
 
 /// 歌名跑马灯：文字超宽时匀速横向循环滚动；不超宽则静止居左。
+/// 文本变更时预先光栅化为 CGImage 缓存，滚动帧只做两次位图 blit，彻底避开每帧 CoreText / 中文字体回退开销。
 private final class MarqueeLabel: NSView {
     var text: String = "" {
         didSet {
-            reset()
+            guard oldValue != text else { return }
+            rebuildRenderedText()
         }
     }
 
-    var font: NSFont = .systemFont(ofSize: 9.5, weight: .medium)
-    var textColor: NSColor = .white
+    var font: NSFont = .systemFont(ofSize: 9.5, weight: .medium) {
+        didSet {
+            guard oldValue != font else { return }
+            rebuildRenderedText()
+        }
+    }
+
+    var textColor: NSColor = .white {
+        didSet {
+            guard oldValue != textColor else { return }
+            rebuildRenderedText()
+        }
+    }
+
     /// true = 暂停滚动（歌曲暂停时），位置冻结，恢复播放后继续
     var scrollPaused = false {
         didSet {
+            guard oldValue != scrollPaused else { return }
             syncTimer()
         }
     }
 
     /// 两轮滚动之间的空隙
-    private var gap: CGFloat = 28
+    private let gap: CGFloat = 28
     private var offset: CGFloat = 0
     private var timer: Timer?
-
-    private var textWidth: CGFloat {
-        (text as NSString).size(withAttributes: [.font: font]).width
-    }
+    private var cachedImage: CGImage?
+    private var cachedTextSize: NSSize = .zero
 
     private var needsScroll: Bool {
-        textWidth > bounds.width + 0.5
+        cachedTextSize.width > bounds.width + 0.5
     }
 
-    private func reset() {
+    private func rebuildRenderedText() {
         offset = 0
+        cachedImage = nil
+        cachedTextSize = .zero
+
+        if !text.isEmpty {
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+            let size = (text as NSString).size(withAttributes: attrs)
+            let w = max(1, Int(ceil(size.width * 2)))
+            let h = max(1, Int(ceil(size.height * 2)))
+            if let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.scaleBy(x: 2, y: 2)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                (text as NSString).draw(at: .zero, withAttributes: attrs)
+                NSGraphicsContext.restoreGraphicsState()
+                cachedImage = ctx.makeImage()
+                cachedTextSize = NSSize(width: CGFloat(w) / 2, height: CGFloat(h) / 2)
+            }
+        }
         needsDisplay = true
         syncTimer()
     }
@@ -488,7 +542,7 @@ private final class MarqueeLabel: NSView {
     private func syncTimer() {
         let shouldRun = needsScroll && window != nil && !text.isEmpty && !scrollPaused
         if shouldRun, timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15, repeats: true) { [weak self] _ in
                 self?.tick()
             }
             if let timer {
@@ -502,9 +556,10 @@ private final class MarqueeLabel: NSView {
 
     @objc private func tick() {
         guard !scrollPaused else { return }
-        let total = textWidth + gap
-        offset += 0.55
-        if offset >= total { offset = 0 }
+        let total = cachedTextSize.width + gap
+        guard total > 1 else { return }
+        offset += 1.1
+        if offset >= total { offset -= total }
         needsDisplay = true
     }
 
@@ -513,29 +568,32 @@ private final class MarqueeLabel: NSView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let oldWidth = bounds.width
         super.setFrameSize(newSize)
-        reset()
+        if abs(oldWidth - newSize.width) > 0.5 {
+            offset = 0
+            needsDisplay = true
+            syncTimer()
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
-        guard !text.isEmpty else { return }
+        guard let cgImage = cachedImage,
+              let ctx = NSGraphicsContext.current?.cgContext,
+              cachedTextSize.width > 0
+        else { return }
 
+        let y = floor(bounds.midY - cachedTextSize.height / 2)
         if !needsScroll {
-            let size = (text as NSString).size(withAttributes: attrs)
-            (text as NSString).draw(
-                at: NSPoint(x: bounds.minX, y: bounds.midY - size.height / 2),
-                withAttributes: attrs
-            )
+            ctx.draw(cgImage, in: CGRect(x: bounds.minX, y: y, width: cachedTextSize.width, height: cachedTextSize.height))
             return
         }
 
-        NSGraphicsContext.current?.saveGraphicsState()
-        NSBezierPath(rect: bounds).addClip()
-        let total = textWidth + gap
-        let y = bounds.midY - (text as NSString).size(withAttributes: attrs).height / 2
-        (text as NSString).draw(at: NSPoint(x: bounds.minX - offset, y: y), withAttributes: attrs)
-        (text as NSString).draw(at: NSPoint(x: bounds.minX - offset + total, y: y), withAttributes: attrs)
-        NSGraphicsContext.current?.restoreGraphicsState()
+        ctx.saveGState()
+        ctx.clip(to: bounds)
+        let total = cachedTextSize.width + gap
+        ctx.draw(cgImage, in: CGRect(x: bounds.minX - offset, y: y, width: cachedTextSize.width, height: cachedTextSize.height))
+        ctx.draw(cgImage, in: CGRect(x: bounds.minX - offset + total, y: y, width: cachedTextSize.width, height: cachedTextSize.height))
+        ctx.restoreGState()
     }
 }

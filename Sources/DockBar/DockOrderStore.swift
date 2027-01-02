@@ -14,8 +14,7 @@ enum DockOrderStore {
         else { return false }
 
         let item = entries.remove(at: fromIndex)
-        let adjusted = fromIndex < toIndex ? toIndex - 1 : toIndex
-        entries.insert(item, at: max(0, min(adjusted, entries.count)))
+        entries.insert(item, at: max(0, min(toIndex, entries.count)))
         CFPreferencesSetAppValue(key, entries as CFArray, domain)
         let ok = CFPreferencesAppSynchronize(domain)
         reloadDock()

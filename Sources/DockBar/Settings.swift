@@ -15,6 +15,8 @@ enum SettingsKey {
     static let quotaOrderKeys = "quotaOrderKeys"
     static let widgetOrderKeys = "widgetOrderKeys"
     static let widgetSides = "widgetSides"
+    static let mouseSupportEnabled = "mouseSupportEnabled"
+    static let showMouseTrackingArea = "showMouseTrackingArea"
 }
 
 enum Settings {
@@ -43,7 +45,9 @@ enum Settings {
             SettingsKey.maxVisibleApps: 10,
             SettingsKey.showQuotaWidgets: true,
             SettingsKey.showNowPlaying: false,
-            SettingsKey.nowPlayingWidgetWidth: Settings.nowPlayingWidgetDefaultWidth
+            SettingsKey.nowPlayingWidgetWidth: Settings.nowPlayingWidgetDefaultWidth,
+            SettingsKey.mouseSupportEnabled: true,
+            SettingsKey.showMouseTrackingArea: false
         ])
         migrateFromLegacyTouchBarDefaultsIfNeeded()
         // 撤销此前为排黑屏而强制关掉控制条的一次性标记，恢复默认显示
@@ -118,6 +122,18 @@ enum Settings {
         set {
             defaults.set(clampNowPlayingWidth(newValue), forKey: SettingsKey.nowPlayingWidgetWidth)
         }
+    }
+
+    /// true = 允许鼠标滑到屏幕底边进入 Touch Bar（类似 Pock）
+    static var mouseSupportEnabled: Bool {
+        get { defaults.bool(forKey: SettingsKey.mouseSupportEnabled) }
+        set { defaults.set(newValue, forKey: SettingsKey.mouseSupportEnabled) }
+    }
+
+    /// true = 高亮显示屏幕底边的鼠标触发区域（方便定位与调试）
+    static var showMouseTrackingArea: Bool {
+        get { defaults.bool(forKey: SettingsKey.showMouseTrackingArea) }
+        set { defaults.set(newValue, forKey: SettingsKey.showMouseTrackingArea) }
     }
 
     /// 自定义区域总宽（额度+Dock）。优先用实测；否则用偏大的经验值顶满到 Control Strip 前的 `<`。

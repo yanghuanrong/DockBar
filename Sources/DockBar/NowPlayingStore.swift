@@ -28,9 +28,11 @@ final class NowPlayingStore {
     private(set) var track: Track?
 
     private var process: Process?
+    private var outputPipe: Pipe?
     private var shouldRun = false
     private var state: [String: Any] = [:]
     private var lastArtworkData: Data?
+    private var lastArtworkImage: NSImage?
     /// 进度单调平滑：同一首歌内只进不退，吸收播放器在 play/pause 切换瞬间的异常回退上报
     private var currentSongID: String?
     private var smoothedElapsed = 0.0
@@ -85,10 +87,15 @@ final class NowPlayingStore {
     func stop() {
         shouldRun = false
         restartWorkItem?.cancel()
+        restartWorkItem = nil
+        outputPipe?.fileHandleForReading.readabilityHandler = nil
+        outputPipe = nil
+        process?.terminationHandler = nil
         process?.terminate()
         process = nil
         state = [:]
         lastArtworkData = nil
+        lastArtworkImage = nil
         currentSongID = nil
         smoothedElapsed = 0
         lineBuffer = Data()
@@ -135,14 +142,20 @@ final class NowPlayingStore {
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
 
-        p.terminationHandler = { [weak self] _ in
-            guard let self, self.shouldRun else { return }
-            DebugLog.write("nowPlaying.stream exited; restart in 3s")
-            let item = DispatchWorkItem { [weak self] in
-                self?.spawnStream()
+        p.terminationHandler = { [weak self, weak p] _ in
+            DispatchQueue.main.async {
+                guard let self, self.shouldRun, self.process === p else { return }
+                self.outputPipe?.fileHandleForReading.readabilityHandler = nil
+                self.outputPipe = nil
+                self.process = nil
+                DebugLog.write("nowPlaying.stream exited; restart in 3s")
+                self.restartWorkItem?.cancel()
+                let item = DispatchWorkItem { [weak self] in
+                    self?.spawnStream()
+                }
+                self.restartWorkItem = item
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
             }
-            self.restartWorkItem = item
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: item)
         }
 
         do {
@@ -152,6 +165,7 @@ final class NowPlayingStore {
             return
         }
         process = p
+        outputPipe = pipe
 
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -190,12 +204,18 @@ final class NowPlayingStore {
             for (key, value) in payload {
                 if value is NSNull {
                     state.removeValue(forKey: key)
+                    if key == "artworkData" {
+                        clearArtworkCache()
+                    }
                 } else {
                     state[key] = value
                 }
             }
         } else {
             state = payload
+            if state["artworkData"] == nil {
+                clearArtworkCache()
+            }
         }
         rebuildTrack()
     }
@@ -222,11 +242,6 @@ final class NowPlayingStore {
             commands = track?.supportedCommands ?? [:]
         }
 
-        var artwork: NSImage?
-        if let data = artworkData() {
-            artwork = NSImage(data: data)
-        }
-
         let playingNow = (state["playing"] as? Bool) ?? track?.playing ?? false
         let timestampDate = (state["timestamp"] as? String).flatMap { Self.iso8601.date(from: $0) }
         let rate = (state["playbackRate"] as? NSNumber)?.doubleValue ?? track?.playbackRate ?? 1.0
@@ -236,15 +251,18 @@ final class NowPlayingStore {
         if playingNow, let timestampDate {
             estimate += Date().timeIntervalSince(timestampDate) * rate
         }
-        // 单调钳制：同一首歌进度只进不退。播放器在 play/pause 切换瞬间常上报
-        // elapsedTime≈0 的异常值（网页播放器尤甚），直接采纳会让光墙跳跃闪动；
-        // 切歌（songID 变化）时正常归零。代价：手动倒退 seek 会被忽略到追上为止。
+        // 单调钳制：同一首歌进度只进不退；切歌时归零并清理上一首的封面缓存，避免无封面新歌残留旧封面。
         if songID == currentSongID {
             estimate = max(estimate, smoothedElapsed)
         } else {
             currentSongID = songID
+            if state["artworkData"] == nil {
+                clearArtworkCache()
+            }
         }
         smoothedElapsed = max(0, estimate)
+
+        let artwork = cachedArtworkImage()
 
         let next = Track(
             title: rawTitle,
@@ -270,15 +288,23 @@ final class NowPlayingStore {
         onTrackChanged?(next)
     }
 
-    /// artworkData 为 base64 文本；只在变化时解码。
-    private func artworkData() -> Data? {
+    private func clearArtworkCache() {
+        lastArtworkData = nil
+        lastArtworkImage = nil
+    }
+
+    /// artworkData 为 base64 文本；仅在字节变化时解码 NSImage，避免每次进度更新重复解码。
+    private func cachedArtworkImage() -> NSImage? {
         guard let encoded = state["artworkData"] as? String, !encoded.isEmpty else {
-            return lastArtworkData
+            return lastArtworkImage
         }
-        let data = Data(base64Encoded: encoded)
-        if let data, data != lastArtworkData {
+        guard let data = Data(base64Encoded: encoded) else {
+            return lastArtworkImage
+        }
+        if data != lastArtworkData || lastArtworkImage == nil {
             lastArtworkData = data
+            lastArtworkImage = NSImage(data: data)
         }
-        return lastArtworkData
+        return lastArtworkImage
     }
 }

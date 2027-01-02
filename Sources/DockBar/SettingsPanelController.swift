@@ -53,6 +53,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
     /// 两页各一个实例，toggleChanged → reloadFromSettings 统一回填状态。
     private let quotaPageSwitch = NSSwitch()
     private let showNowPlayingSwitch = NSSwitch()
+    private let mouseSupportSwitch = NSSwitch()
+    private let showTrackingAreaSwitch = NSSwitch()
 
     private let layoutStrip = TouchBarLayoutStripView()
     private let layoutValueLabel = NSTextField(labelWithString: "")
@@ -91,7 +93,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
     private func makeWindow() -> NSWindow {
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 660, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 660, height: 540),
             styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -419,6 +421,10 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         return card
     }
 
+    private final class FlippedPageDocumentView: NSView {
+        override var isFlipped: Bool { true }
+    }
+
     private func page(_ views: [NSView]) -> NSView {
         let stack = NSStackView()
         stack.orientation = .vertical
@@ -430,16 +436,29 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         for view in views where !(view is NSTextField) {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
-        let page = NSView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(stack)
+        let doc = FlippedPageDocumentView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: page.topAnchor, constant: 6),
-            stack.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -4),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor, constant: -8)
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 6),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -4),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -10)
         ])
-        return page
+
+        let scroll = NSScrollView()
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.horizontalScrollElasticity = .none
+        scroll.autohidesScrollers = true
+        scroll.documentView = doc
+
+        NSLayoutConstraint.activate([
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor)
+        ])
+        return scroll
     }
 
     // MARK: - Pages
@@ -461,6 +480,11 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
                 (makeRow(icon: "macwindow", title: "隐藏 Finder", accessory: hideFinderSwitch), 36),
                 (makeRow(icon: "trash", title: "显示废纸篓", accessory: showTrashSwitch), 36),
                 (makeRow(icon: "slider.horizontal.3", title: "显示系统控制条（音量等）", accessory: showControlStripSwitch), 36)
+            ]),
+            sectionLabel("鼠标交互（滑到底边进入 Touch Bar）"),
+            makeCard(rows: [
+                (makeRow(icon: "cursorarrow.motionlines", title: "允许鼠标滑入 Touch Bar", accessory: mouseSupportSwitch), 36),
+                (makeRow(icon: "rectangle.bottomthird.inset.filled", title: "高亮显示底边触发区域", accessory: showTrackingAreaSwitch), 36)
             ]),
             sectionLabel("左侧组件"),
             makeCard(rows: [
@@ -536,7 +560,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
 
     private func wireToggles() {
         for sw in [enabledSwitch, runningOnlySwitch, hideFinderSwitch, showTrashSwitch,
-                   showControlStripSwitch, showQuotaSwitch, quotaPageSwitch, showNowPlayingSwitch] {
+                   showControlStripSwitch, showQuotaSwitch, quotaPageSwitch, showNowPlayingSwitch,
+                   mouseSupportSwitch, showTrackingAreaSwitch] {
             sw.target = self
             sw.action = #selector(toggleChanged(_:))
         }
@@ -548,6 +573,8 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         showQuotaSwitch.tag = 6
         quotaPageSwitch.tag = 6
         showNowPlayingSwitch.tag = 7
+        mouseSupportSwitch.tag = 8
+        showTrackingAreaSwitch.tag = 9
     }
 
     private func wireLayoutControls() {
@@ -613,6 +640,9 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         showQuotaSwitch.state = Settings.showQuotaWidgets ? .on : .off
         quotaPageSwitch.state = showQuotaSwitch.state
         showNowPlayingSwitch.state = Settings.showNowPlaying ? .on : .off
+        mouseSupportSwitch.state = Settings.mouseSupportEnabled ? .on : .off
+        showTrackingAreaSwitch.state = Settings.showMouseTrackingArea ? .on : .off
+        showTrackingAreaSwitch.isEnabled = Settings.mouseSupportEnabled
 
         layoutStrip.setWidgetWidth(CGFloat(Settings.quotaWidgetWidth))
         spacingSlider.doubleValue = Double(Settings.dockIconSpacing)
@@ -664,6 +694,12 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         case 7:
             Settings.showNowPlaying = sender.state == .on
             dock?.reloadWidgets()
+        case 8:
+            Settings.mouseSupportEnabled = sender.state == .on
+            dock?.reloadMouseSupport()
+        case 9:
+            Settings.showMouseTrackingArea = sender.state == .on
+            dock?.reloadMouseSupport()
         default:
             break
         }
@@ -717,26 +753,29 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         guard row >= 0, row < orderEntries.count else { return nil }
         let entry = orderEntries[row]
         let id = NSUserInterfaceItemIdentifier("quotaCell")
-        let cell = (tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView) ?? {
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
             let view = NSTableCellView()
             view.identifier = id
-            return view
-        }()
+            // 代码创建的 NSTableCellView 不会自动挂 textField（IB 里才自动连线）
+            let label = NSTextField(labelWithString: "")
+            label.font = .systemFont(ofSize: 12)
+            label.lineBreakMode = .byTruncatingTail
+            label.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
+                label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -4),
+                label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+            ])
+            view.textField = label
+            cell = view
+        }
         let plan = entry.plan.isEmpty ? "" : " · \(entry.plan)"
         let user = entry.user.isEmpty ? "" : " (\(entry.user))"
-        // 代码创建的 NSTableCellView 不会自动挂 textField（IB 里才自动连线），
-        // 不 addSubview 行内容就是空壳，只有选中高亮胶囊可见。
-        let label = NSTextField(labelWithString: "\(entry.displayName)\(plan)\(user)")
-        label.font = .systemFont(ofSize: 12)
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-        ])
-        cell.textField = label
+        cell.textField?.stringValue = "\(entry.displayName)\(plan)\(user)"
         return cell
     }
 
@@ -757,7 +796,7 @@ final class SettingsPanelController: NSObject, NSWindowDelegate, NSTableViewData
         """
         alert.alertStyle = status.automation && sky && status.ax ? .informational : .warning
         alert.addButton(withTitle: "好")
-        if status.automation && sky && status.ax {
+        if !(status.automation && sky && status.ax) {
             alert.addButton(withTitle: "打开隐私设置")
         }
         if let window {
@@ -1100,7 +1139,10 @@ private final class TouchBarLayoutStripView: NSView {
             Settings.touchBarContentWidth - Settings.dockMinWidth
         ))
 
-        var nextWidget = total * (point.x / max(bounds.width, 1))
+        let (chipRects, _, _, _) = geometry()
+        let quotaMinX = chipRects.first(where: { $0.chip.key == "quotas" })?.rect.minX
+            ?? bounds.insetBy(dx: 1, dy: 4).minX
+        var nextWidget = total * ((point.x - quotaMinX) / max(bounds.width, 1))
         nextWidget = min(max(nextWidget, minWidget), maxWidget)
 
         widgetWidth = nextWidget
