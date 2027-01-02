@@ -187,11 +187,13 @@ enum Settings {
         }
     }
 
-    /// Dock 可视区宽度：吃满「总宽 − 组件」，右侧多留安全余量（esc 占位 + item 间距未计入，
-    /// 余量不足时最右侧 item 会被系统 hidden + 0×0，表现为黑屏不显示）。
+    /// Dock 可视区宽度：吃满「总宽 − 组件」，按实际 item 数量扣除 NSTouchBar item 间距（约 8pt/间隙）与安全余量，
+    /// 余量不足时最右侧 item 会被系统 hidden + 0×0，表现为黑屏不显示。
     static var dockViewportWidth: Int {
         let widget = (showQuotaWidgets ? quotaWidgetWidth : 0) + (showNowPlaying ? nowPlayingWidgetWidth : 0)
-        return max(dockMinWidth, touchBarContentWidth - widget - 24)
+        let itemCount = 1 + (showQuotaWidgets ? 1 : 0) + (showNowPlaying ? 1 : 0)
+        let reservedMargin = max(12, (itemCount - 1) * 8 + 6)
+        return max(dockMinWidth, touchBarContentWidth - widget - reservedMargin)
     }
 
     /// 长按二级操作条可视区宽度：操作条独占整条自定义区（不显示左右小部件），
