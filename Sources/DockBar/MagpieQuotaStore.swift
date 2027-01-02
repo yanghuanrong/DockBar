@@ -38,10 +38,6 @@ final class MagpieQuotaStore {
             .appendingPathComponent(".config/magpie/quotas.json")
     }
 
-    func snapshot() -> [MagpieQuotaEntry] {
-        queue.sync { cached }
-    }
-
     func refresh(force: Bool = false, completion: (([MagpieQuotaEntry]) -> Void)? = nil) {
         queue.async {
             let now = Date()
@@ -157,14 +153,35 @@ final class MagpieQuotaStore {
         process.environment = ProcessInfo.processInfo.environment
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        process.standardError = FileHandle.nullDevice
+
+        // 并发读取 stdout 并配合超时终止，避免输出超 64KB 管道缓冲死锁或子进程挂起阻塞刷新队列
+        let readGroup = DispatchGroup()
+        var data = Data()
+        readGroup.enter()
+        DispatchQueue.global(qos: .utility).async {
+            data = pipe.fileHandleForReading.readDataToEndOfFile()
+            readGroup.leave()
+        }
+
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
         do {
             try process.run()
-            process.waitUntilExit()
         } catch {
+            try? pipe.fileHandleForWriting.close()
+            _ = readGroup.wait(timeout: .now() + 0.5)
             return []
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+
+        if done.wait(timeout: .now() + 3) == .timedOut {
+            if process.isRunning { process.terminate() }
+            _ = done.wait(timeout: .now() + 0.5)
+            _ = readGroup.wait(timeout: .now() + 0.5)
+            DebugLog.write("MagpieQuotaStore.cli timeout")
+            return []
+        }
+        _ = readGroup.wait(timeout: .now() + 1)
         guard process.terminationStatus == 0,
               let root = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return [] }

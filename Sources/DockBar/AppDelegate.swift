@@ -88,6 +88,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ) { [weak self] _ in
             self?.dock.debugProbeDock()
         }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.probe-mouse"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.dock.debugProbeMouse()
+        }
+
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.yanghuanrong.dockbar.debug.simulate-mouse"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.dock.debugSimulateMouse()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

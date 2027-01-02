@@ -1,7 +1,7 @@
 import AppKit
 
 /// Touch Bar 操作条按钮（NSButton，保证能画出来）。
-final class TouchBarChipButton: NSButton {
+final class TouchBarChipButton: NSButton, TouchBarMouseInteractive {
     enum Style {
         case neutral      // 返回 / 前移后移 / 窗口
         case primary      // 打开 / 显示
@@ -10,6 +10,7 @@ final class TouchBarChipButton: NSButton {
     }
 
     var onTap: (() -> Void)?
+    private var isMouseHovered = false
 
     convenience init(title: String, style: Style = .neutral, systemImage: String? = nil) {
         self.init(frame: .zero)
@@ -70,6 +71,19 @@ final class TouchBarChipButton: NSButton {
     }
 
     @objc private func handleTap() {
+        onTap?()
+    }
+
+    func setMouseHovered(_ hovered: Bool) {
+        guard isMouseHovered != hovered else { return }
+        isMouseHovered = hovered
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        layer?.borderWidth = hovered ? 1.2 : 0
+        layer?.borderColor = hovered ? NSColor.white.withAlphaComponent(0.75).cgColor : nil
+    }
+
+    func handleMouseClick() {
         onTap?()
     }
 

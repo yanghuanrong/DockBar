@@ -1,7 +1,7 @@
 import AppKit
 
 /// Touch Bar Dock 图标：NSButton 保证能画；`.direct` 触摸区分短按 / 长按。
-final class DockTileButton: NSButton {
+final class DockTileButton: NSButton, TouchBarMouseInteractive {
     var tileIndex: Int = 0
     var onTap: ((DockTileButton) -> Void)?
     var onLongPress: ((DockTileButton) -> Void)?
@@ -11,6 +11,9 @@ final class DockTileButton: NSButton {
     private var longPressFired = false
     private var touchActive = false
     private let holdDuration: TimeInterval = 0.45
+    private var isFrontmostBackground = false
+    private var isMouseHovered = false
+    private var isDragHovered = false
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -39,6 +42,56 @@ final class DockTileButton: NSButton {
     override var tag: Int {
         get { tileIndex }
         set { tileIndex = newValue }
+    }
+
+    func setFrontmostBackground(_ isFrontmost: Bool) {
+        isFrontmostBackground = isFrontmost
+        updateLayerAppearance()
+    }
+
+    func setMouseHovered(_ hovered: Bool) {
+        guard isMouseHovered != hovered else { return }
+        isMouseHovered = hovered
+        updateLayerAppearance()
+    }
+
+    func handleMouseDragHovered(_ hovered: Bool) {
+        guard isDragHovered != hovered else { return }
+        isDragHovered = hovered
+        updateLayerAppearance()
+    }
+
+    func handleMouseClick() {
+        onTap?(self)
+    }
+
+    func handleMouseSecondaryClick() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        onLongPress?(self)
+    }
+
+    func handleMouseFileDrop(_ urls: [URL]) -> Bool {
+        onDropURLs?(tileIndex, urls) ?? false
+    }
+
+    private func updateLayerAppearance() {
+        wantsLayer = true
+        layer?.cornerRadius = 6
+        if isDragHovered {
+            layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.42).cgColor
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
+        } else if isMouseHovered {
+            layer?.backgroundColor = NSColor.white.withAlphaComponent(isFrontmostBackground ? 0.34 : 0.22).cgColor
+            layer?.borderWidth = 0.75
+            layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+        } else {
+            layer?.backgroundColor = isFrontmostBackground
+                ? NSColor.darkGray.cgColor
+                : NSColor.clear.cgColor
+            layer?.borderWidth = 0
+            layer?.borderColor = nil
+        }
     }
 
     // MARK: - Touch Bar

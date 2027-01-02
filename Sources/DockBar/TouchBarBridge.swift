@@ -331,13 +331,4 @@ enum TouchBarSetup {
         if bundleID == Bundle.main.bundleIdentifier { return false }
         return perAppMode(for: bundleID) == "functionKeys"
     }
-
-    /// 先保证能显示：不改系统 PresentationMode / 不碰 PresentationModePerApp。
-    @discardableResult
-    static func applyLayout(showControlStrip: Bool) -> Bool {
-        DebugLog.write(
-            "TouchBarSetup.applyLayout skip-force current=\(presentationMode ?? "nil") wantStrip=\(showControlStrip) frontFn=\(frontmostForcesFunctionKeys)"
-        )
-        return true
-    }
 }

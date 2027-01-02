@@ -8,7 +8,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         static let barHeight: CGFloat = 30
         static let maxWidth: CGFloat = 1000
         static let keepAliveInterval: TimeInterval = 8.0
-        static let badgePollInterval: TimeInterval = 1.0
+        static let badgePollInterval: TimeInterval = 3.0
         static let badgeTag = 91001
     }
 
@@ -100,6 +100,24 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
         return host
     }()
+    private lazy var mouseController: TouchBarMouseController = {
+        let controller = TouchBarMouseController()
+        controller.activeTouchBarViewsProvider = { [weak self] in
+            self?.activeTouchBarContentViews() ?? []
+        }
+        controller.isTouchBarActiveProvider = { [weak self] in
+            guard let self else { return false }
+            return self.isStarted
+                && Settings.enabled
+                && TouchBarBridge.isAvailable
+                && !TouchBarSetup.frontmostForcesFunctionKeys
+                && self.touchBar.isVisible
+        }
+        controller.onInteraction = { [weak self] in
+            self?.lastInteractionAt = Date()
+        }
+        return controller
+    }()
 
     func start() {
         guard !isStarted else { return }
@@ -120,6 +138,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 "DockBarController.presented visible=\(touchBar.isVisible) items=\(tiles.count) buttons=\(buttons.count) controlStrip=\(Settings.showControlStrip) frontFn=\(TouchBarSetup.frontmostForcesFunctionKeys) widgets=\(widgetHost.debugSnapshot())"
             )
         }
+        mouseController.start()
 
         keepAliveTimer = Timer.scheduledTimer(withTimeInterval: Metrics.keepAliveInterval, repeats: true) { [weak self] _ in
             self?.keepAlive()
@@ -141,6 +160,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         refreshWorkItem?.cancel()
         appActivateWorkItem?.cancel()
         stopObserving()
+        mouseController.stop()
         widgetHost.stop()
         dismiss()
         TouchBarBridge.removeTrayItem(trayItem)
@@ -161,9 +181,24 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         widgetHost.reloadSettings()
     }
 
-    /// 注册的 widget key（供设置面板构建排序 UI）。
-    func widgetKeys() -> [String] {
-        widgetHost.registeredWidgetKeys()
+    func reloadMouseSupport() {
+        mouseController.syncVisibilityAndGeometry(reason: "settings")
+    }
+
+    func debugProbeMouse() {
+        DebugLog.write("debugMouse \(mouseController.debugProbeSnapshot())")
+    }
+
+    func debugSimulateMouse() {
+        let result = mouseController.debugSimulateSequence()
+        DebugLog.write("debugSimulateMouse \(result)")
+    }
+
+    private func activeTouchBarContentViews() -> [NSView] {
+        if mode == .actions {
+            return [actionsViewport]
+        }
+        return widgetHost.widgets.filter(\.isEnabled).compactMap(\.contentView) + [dockViewport]
     }
 
     /// 只改额度/Dock 宽度：更新 intrinsic，不 dismiss（避免拖动时黑屏）。
@@ -188,11 +223,6 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         if Settings.enabled {
             presentNow(reason: "spacing")
         }
-    }
-
-    func debugSwitchToFinder() {
-        DebugLog.write("debugSwitchToFinder")
-        _ = AppSwitcher.launch(bundleIdentifier: "com.apple.finder", fallbackURL: nil)
     }
 
     /// 自动测试：模拟「切到 F 键 App → 再切回」的 dismiss/present，并探测关闭钮。
@@ -307,6 +337,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         // 尊重系统「按 App 显示 F1–F12」：前台是功能键模式就让出，不抢 Touch Bar
         if TouchBarSetup.frontmostForcesFunctionKeys {
             TouchBarBridge.dismiss(touchBar)
+            mouseController.syncVisibilityAndGeometry(reason: "skip-fn-keys")
             DebugLog.write("presentNow skip-fn-keys reason=\(reason) front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")")
             return
         }
@@ -333,13 +364,16 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         // present 后实测 App 区宽度，把 Dock 顶到 Control Strip / `<` 之前，消除黑边
         guard !suppressWidthReconcile else {
             suppressWidthReconcile = false
+            mouseController.syncVisibilityAndGeometry(reason: reason)
             return
         }
         DispatchQueue.main.async { [weak self] in
             self?.reconcileWidthToMeasuredAppRegion(reason: reason)
+            self?.mouseController.syncVisibilityAndGeometry(reason: reason)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.reconcileWidthToMeasuredAppRegion(reason: "\(reason)-delayed")
+            self?.mouseController.syncVisibilityAndGeometry(reason: "\(reason)-delayed")
         }
         // 黑屏自检：present 后系统偶尔把右侧 item 容器 hidden / 清 0，发现即修复
         scheduleIntegrityCheck(reason: reason)
@@ -446,6 +480,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
 
     private func dismiss() {
         TouchBarBridge.dismiss(touchBar)
+        mouseController.syncVisibilityAndGeometry(reason: "dismiss")
     }
 
     @objc private func trayPressed() {
@@ -463,6 +498,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         guard isStarted, Settings.enabled, TouchBarBridge.isAvailable else { return }
         if TouchBarSetup.frontmostForcesFunctionKeys {
             if touchBar.isVisible { TouchBarBridge.dismiss(touchBar) }
+            mouseController.syncVisibilityAndGeometry(reason: "fn-keys")
             return
         }
         if !touchBar.isVisible || (mode == .dock && (dockViewport.window == nil || dockViewport.bounds.width <= 1)) {
@@ -951,11 +987,7 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
             button.alphaValue = idleAlpha
         }
 
-        button.wantsLayer = true
-        button.layer?.cornerRadius = 6
-        button.layer?.backgroundColor = displayTile.isFrontmost
-            ? NSColor.darkGray.cgColor
-            : NSColor.clear.cgColor
+        button.setFrontmostBackground(displayTile.isFrontmost)
         applyBadge(to: button, label: displayTile.badgeLabel)
         button.toolTip = displayTile.displayName
     }
@@ -976,7 +1008,15 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
                 }
             }
             return true
-        case .folder, .trash:
+        case .trash:
+            var movedAny = false
+            for url in urls {
+                if (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil {
+                    movedAny = true
+                }
+            }
+            return movedAny
+        case .folder:
             guard let folder = tile.url else { return false }
             for url in urls {
                 let dest = folder.appendingPathComponent(url.lastPathComponent)
