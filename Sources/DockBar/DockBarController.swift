@@ -503,8 +503,13 @@ final class DockBarController: NSObject, NSTouchBarDelegate {
         }
         if !touchBar.isVisible || (mode == .dock && (dockViewport.window == nil || dockViewport.bounds.width <= 1)) {
             presentNow(reason: reason)
-        } else if mode == .dock {
-            verifyItemsIntegrity(reason: reason)
+        } else {
+            if mode == .dock {
+                verifyItemsIntegrity(reason: reason)
+            }
+            // Touch Bar 休眠变成 0x30 时底边触发窗会被隐藏，唤醒后 touchBar.isVisible 仍为 true，
+            // 这里主动自愈恢复触发窗，避免休眠后鼠标滑入失效。
+            mouseController.syncVisibilityAndGeometry(reason: reason)
         }
     }
 
